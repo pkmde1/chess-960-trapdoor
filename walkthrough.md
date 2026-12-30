@@ -1,0 +1,44 @@
+# walkthrough.md: chess-960-trapdoor
+
+Updated 2026-12-30. Summarizes what was built, how each layer was verified across automated tests and two independent audits (code/stress + fresh browser UX/visual), and the single remaining step (GitHub Pages deploy).
+
+## What was built
+
+### 1. Pure Rules Engine (`src/engine/`)
+- `src/engine/chess960.ts`: Exact Scharnagl 0..959 generator (`#0 BBQNNRKR`, `#518 RNBQKBNR`, `#959 RKRNNQBB`), Shredder-FEN castling builder, and `crypto.getRandomValues` seed roller.
+- `src/engine/trapdoor.ts`: Zero-DOM TypeScript rules engine built on `chessops` bitboards (`SquareSet`, `Board`, `Castles`). Supports independent `chess960` and `trapDoor` toggles, configurable `dropMove` (`3..30`, default `12`), FIDE Chess960 castling (verified against `chessops` across all 960 open-rank geometries + 500 enemy-attacked back-rank positions), per-player remaining-moves tracking (`White: N left`, `Black: N left`), strict UCI parsing, FIDE timeout vs insufficient material adjudication, and all 18 empirically verified Chess.com Trap Door rules.
+- `src/engine/game.ts`: Full game history, SAN formatter (`b2=Q,Qxe2` in UI; single-ply `Qb2xe2 {b2=Q}` in PGN for parser compatibility), real-capture-only material tracking (excluding rim-dropped pieces and non-capturing in-place e.p. passes), takeback across the move-`N` drop, and escaped PGN export.
+
+### 2. Multi-Relay Transport & Consent Protocol (`src/net/`)
+- `src/net/protocol.ts`: Self-contained URL hash invite encoder/decoder (`#room=...&c960=1&seed=...&td=1&drop=12&tc=300+3&host=w`) and strict `parseWireMessage()` runtime schema validator (including `manualOutcome` winner invariants).
+- `src/net/transport.ts` & `src/net/nostrTransport.ts`: Swappable `RoomTransport` over 6 live-probed port-443 public Nostr WSS relays (`wss://relay.snort.social`, `wss://nos.lol`, `wss://nostr.mom`, `wss://relay.primal.net`, `wss://offchain.pub`, `wss://nostr.bitcoiner.social`) using NIP-01 ephemeral `kind: 21960` events, per-tab session keys, `alreadyHaveEvent` dedup, 128 kB payload cap, `Relay({ enablePing: true })`, `AbortController`, 15 s TTL `pendingSends`, and microtask-ordered `sub.close()` -> `relay.close()`.
+- `src/net/roomController.ts`: Authoritative client-validated room state machine with Host/Guest/Spectator seating, anti-hijack Host/seated-peer guards, `(gameNumber, stateRev)` reconciliation, `sessionStorage` reload recovery (preserving active `turnStartedAt`), move-1 clock fairness (`ply >= 2` and both seated), mover-only elapsed-time-bounded clocks, 1500 ms opponent grace timeout, ply-tagged Draw and bounded 1-to-2-ply Takeback consent, resignation/move race convergence, and mutual Same/New Seed Rematch consent (`offeredRematches` map preventing seed split-brain) with automatic color swap.
+
+### 3. Every play x Chess.com Hybrid UI & Audio (`src/ui/`)
+- `src/ui/styles.css`, `src/assets/fonts/`, & `src/assets/pieces/neo/`: Hybrid of `Every play`'s typographic/structural grammar (`Fixture` 600 display headings, `ATF Book` 400 reading text, `ATF Demi` 600 tabular numbers and labels, monochrome ink `#ecebe8` on Chess.com charcoal `#302e2b`/`#262522`, colour reserved strictly for board and game state, warm paper-slab difference-mode `.inv` selection marks, controls-as-words, 4px/2px/1px structural rules, `0px` corners, CMR2 bottom keyboard help line) paired with the Chess.com `#eeeed2`/`#769656` board, original centered GPL-3.0 Neo-Staunton SVG pieces (+ live `CBurnett` toggle), hover-only red pre-drop trap rim, and flat solid `#1b1a18` post-drop outer void.
+- `src/ui/boardView.ts`: `@lichess-org/chessground` v10.5 wrapper passing `addDimensionsCssVarsTo` so `.board-bg`, `.td-underlay`, `.td-overlay`, `.td-fall-layer`, `.td-inplace-layer`, `.picker-host`, and `.player-bar` lock to exact integer-multiple-of-8 px dimensions (`0.0px` piece and highlight alignment), with piece-fall animations, normal promotion picker (`Esc` cancelable), and clickable gold `=Q` in-place promotion controls (`z-index: 7`, below `piece.dragging: 11`).
+- `src/ui/lobbyView.ts`: Live preview board responding to all 4 mode combinations alongside a credits-style settings list (`on | off` pipe toggles, single-row 9-option Clock presets + custom, `white | random | black`, underline inputs, and full-width inverted ink `CREATE ROOM` CTA).
+- `src/ui/roomView.ts` & `src/ui/sound.ts`: Memoized player bars with inline `<input>` rename, captured pieces, `+N` material diff, `DROP IN N` countdown badges (hovering highlights the trap rim), tabular clocks, 1px-ruled move list with per-move time bars and 4px amber drop divider, inverted ink incoming Draw/Takeback banners, fixed-position `same seed #N | new seed` rematch toggle row (never reorders across proposals/counter-proposals), underlined word actions (`takeback`, `offer draw`, `resign`, `fen`, `pgn`, `new room`), modifier-safe keyboard shortcuts, and Web Audio cues.
+
+### 4. Packaging & Deployment Readiness
+- `.github/workflows/deploy.yml`: GitHub Actions workflow running `npm ci`, `npm test` (offline deterministic), `npm run build`, and deploying `dist/` to GitHub Pages.
+- `LICENSE` (GPL-3.0-or-later), `THIRD_PARTY_NOTICES.md`, `research.md`, `task.md`, and `AGENTS.md`.
+
+## Verification completed
+
+1. **Automated test suite (`npm.cmd test`: 29/29 offline CI passed, 1 live test skipped; `RUN_LIVE_NOSTR=1 npm.cmd test`: 30/30 passed):**
+   - `tests/engine.test.ts` (21 tests): all 960 Scharnagl positions, all 18 Chess.com Trap Door rules, all 960/960 Chess960 open-rank castling geometries + 500 enemy-attacked back-rank positions vs `chessops` with X-FEN round-trips, Chess960+Trap Door move-12 castling/rook-rescue cases, all 4 toggle modes, takeback across drop, all engine audit regressions, and 200 randomized full Trap Door games (2,500+ positions) differentially verified against the MIT Python oracle (`tests/oracle/trapdoor.py`).
+   - `tests/net.test.ts` (9 tests): invite hash round-trips, seating + spectator mode, inline rename & reset sync, dropped-packet `sync_req` recovery, across-drop takeback, draw/rematch consent & counter-offer, `hostColor=black`, reload after color-swapped rematches, self-flag + opponent grace timeout, all adversarial security/protocol regressions (pre-guest Host hijack, rematch mode-switch race, simultaneous resign+move, opponent clock inflation, ply 0/1 premature timeout, pre-host move seat steal, forged `sync_state` outcomes, bounded takeback `toPly`), and live 2-client Nostr WSS sync + rematch (~544 ms).
+2. **Independent Code & Stress Audit (2026-12-30):**
+   - Audited all source files and ran 150 fuzzed Chess960+Trap Door games (`5,962` plies), 50 stranded-pawn games (`126` in-place promos, `9` king captures), and 21 adversarial protocol/security scenarios.
+   - All 3 P0, 9 P1, and 8 P2 findings were fixed and re-verified (`net_audit.ts`: `21/21 PASS`, `0` findings; `engine_audit.ts`: `150` fuzzed games `0` PGN/oracle mismatches).
+3. **Fresh Independent Browser UX & Visual Audit (`http://localhost:4173/`, 2026-12-30):**
+   - Verified Lobby + all 4 mode toggles + input clamping + custom `Min+Inc`, live 2-tab Nostr sync (`6/6 relays`), non-blocking inline `<input>` rename synced across both tabs, keyboard nav + `Ctrl+F` safety, right-click arrows/circles, move-3 drop to 6x6 void + drag-over-void layering, takeback depth label (`1 half-move`) + across-drop restore, rank-8 normal promotion + `Esc` cancel, post-drop rank-7 stranded pawn in-place promotion (`7. b7=Q,Qd7+`) + `Esc` cancel, FEN/PGN copy toasts, `New Room` teardown (`0` console errors, `0` page errors), `0` horizontal overflow at `1280x800`, `1000x800`, and `390x844`, and visual fidelity + anti-slop discipline against `ref/chesscom-ui-ref.png`.
+   - Fixed the single browser P2 (2px outer vertical overflow at `1280x800`) by adjusting `--board-size` vertical subtraction from `116px` to `128px` and adding dark `scrollbar-color` to `html`.
+
+4. **Every play x Chess.com Hybrid UI & Detector Verification (2026-12-30):**
+   - Ran `impeccable.exe detect src/ui index.html` offline (`0` findings, exit `0`), `npm.cmd run build` (`139ms`), `npm.cmd test` (`29/29` offline) and `RUN_LIVE_NOSTR=1 npm.cmd test` (`30/30` live).
+   - Verified in live Chromium (`1280x800`): Lobby fits at `603.3px` with all 9 Clock buttons on one row (`y = 459.5625`), `0` scrollbars, all 3 WOFF2 fonts HTTP `200`; Game Room fits at `1280x800` with `0` scrollbars, `664x664` snapped board layers (`0.0px` diff), single-line header + `TRAP DOOR 12` plate, hover-only red rim, and 2-tab live Nostr rematch flow verifying `same seed #164` stays permanently left and `new seed` stays permanently right across offer and counter-proposal (`0` console/page errors).
+
+## Deployed
+- Published public repository (`chess-960-trapdoor`) to GitHub with GitHub Pages Actions workflow enabled (unpaid GitHub Pages requires a public repo).
