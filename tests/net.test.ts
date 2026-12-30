@@ -415,7 +415,30 @@ describe('RoomController multiplayer sync & consent protocol', () => {
       tAttacker.close();
     }
 
-    // P0-2: Rematch mode-switch race converges BOTH players cleanly to the mutually consented seed
+    // P0-2: Rematch mode-switch race (including new -> same -> new toggle) converges BOTH players cleanly
+    {
+      const inv = makeInvite({ hostColor: 'black', chess960Id: 100 });
+      const { bus, host, guest } = makePair(inv);
+      host.resign();
+      host.offerRematch('new');
+      const firstNewSeed = host.getStateView().pendingRematch!.proposedSeed;
+      expect(firstNewSeed).not.toBe(100);
+      // Host toggles new -> same -> new while dropping those switch packets before Guest accepts the original new offer
+      bus.dropNextForSender = 'black-pub';
+      host.offerRematch('same');
+      bus.dropNextForSender = 'black-pub';
+      host.offerRematch('new');
+      // Guest still accepts the original in-flight new-seed offer -> both must converge cleanly to Game 2!
+      guest.respondRematch(true);
+      expect(host.getStateView().gameNumber).toBe(2);
+      expect(guest.getStateView().gameNumber).toBe(2);
+      expect(host.getStateView().chess960Id).toBe(firstNewSeed);
+      expect(guest.getStateView().chess960Id).toBe(firstNewSeed);
+      host.destroy();
+      guest.destroy();
+    }
+
+    // P0-2b: Original mode-switch race
     {
       const inv = makeInvite({ hostColor: 'black', chess960Id: 100 });
       const bus = new MemoryRelayBus();

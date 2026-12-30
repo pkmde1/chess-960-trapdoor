@@ -11,8 +11,9 @@ import {
   type PromoRole,
 } from '../engine/trapdoor';
 
-export function pieceIconHtml(color: Color, role: Role, extraClass = ''): string {
-  return `<span class="cg-wrap piece-icon-box ${extraClass}" aria-label="${color} ${role}"><piece class="${role} ${color}"></piece></span>`;
+export function pieceIconHtml(color: Color, role: Role, extraClass = '', decorative = false): string {
+  const a11y = decorative ? 'aria-hidden="true"' : `role="img" aria-label="${color} ${role}"`;
+  return `<span class="cg-wrap piece-icon-box ${extraClass}" ${a11y}><piece class="${role} ${color}"></piece></span>`;
 }
 
 export interface BoardRenderState {
@@ -49,6 +50,8 @@ export class BoardView {
   private onKeyDownBound: (e: KeyboardEvent) => void;
   private onPointerMoveBound: (e: PointerEvent) => void;
   private onPointerLeaveBound: () => void;
+  private reducedMotionQuery?: MediaQueryList;
+  private onReducedMotionChange?: (e: MediaQueryListEvent) => void;
 
   constructor(options?: { viewOnly?: boolean; onMove?: (uci: string) => void; dimensionTarget?: HTMLElement }) {
     this.onMoveCb = options?.onMove;
@@ -106,11 +109,16 @@ export class BoardView {
     this.pickerHost.className = 'picker-host';
     this.element.appendChild(this.pickerHost);
 
+    const prefersReducedMotion =
+      typeof window !== 'undefined' &&
+      typeof window.matchMedia === 'function' &&
+      window.matchMedia('(prefers-reduced-motion: reduce)').matches;
+
     this.ground = Chessground(this.mountEl, {
       coordinates: true,
       viewOnly: Boolean(options?.viewOnly),
       addDimensionsCssVarsTo: options?.dimensionTarget ?? this.element,
-      animation: { enabled: true, duration: 180 },
+      animation: { enabled: !prefersReducedMotion, duration: 180 },
       highlight: { lastMove: true, check: true },
       drawable: { enabled: !options?.viewOnly, visible: true },
       premovable: { enabled: false },
@@ -123,6 +131,14 @@ export class BoardView {
         },
       },
     });
+
+    if (typeof window !== 'undefined' && typeof window.matchMedia === 'function') {
+      this.reducedMotionQuery = window.matchMedia('(prefers-reduced-motion: reduce)');
+      this.onReducedMotionChange = (e: MediaQueryListEvent) => {
+        this.ground.set({ animation: { enabled: !e.matches, duration: 180 } });
+      };
+      this.reducedMotionQuery.addEventListener('change', this.onReducedMotionChange);
+    }
 
     // Redraw once attached/laid out and on any resize so ---cg-width/height stay synced
     if (typeof ResizeObserver !== 'undefined') {
@@ -179,6 +195,9 @@ export class BoardView {
   destroy(): void {
     clearTimeout(this.fallAnimTimer);
     this.resizeObserver?.disconnect();
+    if (this.reducedMotionQuery && this.onReducedMotionChange) {
+      this.reducedMotionQuery.removeEventListener('change', this.onReducedMotionChange);
+    }
     this.element.removeEventListener('pointermove', this.onPointerMoveBound);
     this.element.removeEventListener('pointerleave', this.onPointerLeaveBound);
     window.removeEventListener('keydown', this.onKeyDownBound);
@@ -263,7 +282,7 @@ export class BoardView {
       const pos = this.squareToPercent(item.square, orientation);
       el.style.left = `${pos.left}%`;
       el.style.top = `${pos.top}%`;
-      el.innerHTML = pieceIconHtml(item.piece.color, item.piece.role);
+      el.innerHTML = pieceIconHtml(item.piece.color, item.piece.role, '', true);
       this.fallLayer.appendChild(el);
     }
     this.fallAnimTimer = setTimeout(() => {
@@ -279,8 +298,10 @@ export class BoardView {
     for (const sq of squares) {
       const btn = document.createElement('button');
       btn.type = 'button';
+      const sqLabel = makeSquare(sq);
       btn.className = 'td-inplace-btn';
-      btn.title = `Promote pawn on ${makeSquare(sq)} in place and move it`;
+      btn.title = `Promote pawn on ${sqLabel} in place and move it`;
+      btn.setAttribute('aria-label', `Promote stranded pawn on ${sqLabel} in place`);
       const coords = this.squareToPercent(sq, next.orientation);
       btn.style.left = `${coords.left}%`;
       btn.style.top = `${coords.top}%`;
@@ -421,6 +442,9 @@ export class BoardView {
     const coords = this.squareToPercent(anchorSq, this.state.orientation);
     const fromBottom = coords.top > 50;
     picker.className = `promo-picker${fromBottom ? ' from-bottom' : ''}`;
+    picker.setAttribute('role', 'dialog');
+    picker.setAttribute('aria-modal', 'true');
+    picker.setAttribute('aria-label', 'Choose promotion piece');
     picker.style.left = `${coords.left}%`;
     if (!fromBottom) {
       picker.style.top = `${coords.top}%`;
@@ -428,20 +452,23 @@ export class BoardView {
       picker.style.bottom = `${100 - coords.top - 12.5}%`;
     }
 
+    let firstBtn: HTMLButtonElement | null = null;
     for (const role of roles) {
       const btn = document.createElement('button');
       btn.type = 'button';
       btn.className = 'promo-choice';
       btn.title = `Promote to ${role}`;
       btn.setAttribute('aria-label', `Promote to ${role}`);
-      btn.innerHTML = pieceIconHtml(color, role);
+      btn.innerHTML = pieceIconHtml(color, role, '', true);
       btn.addEventListener('click', (e) => {
         e.stopPropagation();
         onSelect(role);
       });
+      if (!firstBtn) firstBtn = btn;
       picker.appendChild(btn);
     }
 
     this.pickerHost.appendChild(picker);
+    firstBtn?.focus();
   }
 }

@@ -29,7 +29,8 @@ const TIME_PRESETS: readonly TimePreset[] = [
   { label: 'untimed', tc: null },
 ];
 
-const CUSTOM_PRESET = TIME_PRESETS.length; // index used for the "custom" toggle
+const CUSTOM_PRESET = TIME_PRESETS.length;
+const INT_RE = /^\d+$/;
 
 export interface LobbyCallbacks {
   onCreateRoom: (invite: RoomInvite, playerName: string) => void;
@@ -43,6 +44,13 @@ interface ToggleOption<T> {
 }
 
 let rowIdCounter = 0;
+
+function parseStrictInt(raw: string): number | null {
+  const s = raw.trim();
+  if (!INT_RE.test(s)) return null;
+  const v = Number(s);
+  return Number.isSafeInteger(v) ? v : null;
+}
 
 export class LobbyView {
   readonly element: HTMLElement;
@@ -60,8 +68,16 @@ export class LobbyView {
   private playerName = '';
 
   constructor(private readonly callbacks: LobbyCallbacks) {
-    this.element = document.createElement('div');
+    this.element = document.createElement('main');
     this.element.className = 'lobby-shell';
+    this.element.id = 'main';
+    this.element.tabIndex = -1;
+
+    const skip = document.createElement('a');
+    skip.className = 'skip';
+    skip.href = '#lobby-setup';
+    skip.textContent = 'Skip to room setup';
+    this.element.appendChild(skip);
 
     const grid = document.createElement('div');
     grid.className = 'lobby-grid';
@@ -75,16 +91,22 @@ export class LobbyView {
     this.caption = document.createElement('p');
     this.caption.className = 'preview-caption';
     previewWrap.appendChild(this.caption);
+
+    const colophon = document.createElement('p');
+    colophon.className = 'lobby-colophon';
+    colophon.innerHTML = `<a href="https://github.com/pkmde1/chess-960-trapdoor" target="_blank" rel="noopener noreferrer">source &amp; licences</a>`;
+    previewWrap.appendChild(colophon);
     grid.appendChild(previewWrap);
 
     // Right: Every play style settings column
     const panel = document.createElement('div');
     panel.className = 'lobby-panel';
+    panel.id = 'lobby-setup';
+    panel.tabIndex = -1;
     grid.appendChild(panel);
 
     panel.innerHTML = `
       <h1 class="lobby-title" translate="no">Chess960<br />Trap Door</h1>
-      <p class="lobby-lede">Two players, one link. Fischer Random and Chess.com's shrinking board, each switched on or off before the game.</p>
     `;
 
     const list = document.createElement('div');
@@ -92,30 +114,36 @@ export class LobbyView {
     panel.appendChild(list);
 
     // Chess960 on | off
-    const seedRow = this.makeRow('Seed');
+    const seedInputId = `seed-input-${++rowIdCounter}`;
+    const seedRow = this.makeInputRow('Seed', seedInputId);
     list.appendChild(
-      this.makeToggleRow('Chess960', [
-        { value: true, label: 'on' },
-        { value: false, label: 'off' },
-      ], this.chess960, (v) => {
-        this.chess960 = v;
-        seedRow.hidden = !v;
-        this.updatePreview();
-      }),
+      this.makeToggleRow(
+        'Chess960',
+        [
+          { value: true, label: 'on' },
+          { value: false, label: 'off' },
+        ],
+        this.chess960,
+        (v) => {
+          this.chess960 = v;
+          seedRow.hidden = !v;
+          this.updatePreview();
+        },
+      ),
     );
 
     // Seed number + random
-    const seedInput = this.makeNumberInput(0, 959, this.seedId, 'Chess960 seed (0 to 959)');
+    const seedInput = this.makeNumberInput(0, 959, this.seedId, 'Chess960 seed (0 to 959)', seedInputId);
     seedInput.addEventListener('input', () => {
-      const v = parseInt(seedInput.value, 10);
-      if (Number.isInteger(v) && v >= 0 && v <= 959) {
+      const v = parseStrictInt(seedInput.value);
+      if (v !== null && v >= 0 && v <= 959) {
         this.seedId = v;
         this.updatePreview();
       }
     });
     seedInput.addEventListener('change', () => {
-      const raw = parseInt(seedInput.value, 10);
-      this.seedId = Number.isInteger(raw) ? Math.max(0, Math.min(959, raw)) : this.seedId;
+      const raw = parseStrictInt(seedInput.value);
+      this.seedId = raw !== null ? Math.max(0, Math.min(959, raw)) : this.seedId;
       seedInput.value = String(this.seedId);
       this.updatePreview();
     });
@@ -124,35 +152,46 @@ export class LobbyView {
       seedInput.value = String(this.seedId);
       this.updatePreview();
     });
-    const seedCtl = seedRow.querySelector<HTMLElement>('.set-ctl')!;
-    seedCtl.append(this.makeHash(), seedInput, rollBtn);
+    seedRow.querySelector<HTMLElement>('.set-ctl')!.append(this.makeHash(), seedInput, rollBtn);
     list.appendChild(seedRow);
 
     // Trap door on | off
-    const dropRow = this.makeRow('Drops after');
+    const dropInputId = `drop-input-${++rowIdCounter}`;
+    const dropRow = this.makeInputRow('Drops after', dropInputId);
     list.appendChild(
-      this.makeToggleRow('Trap door', [
-        { value: true, label: 'on' },
-        { value: false, label: 'off' },
-      ], this.trapDoor, (v) => {
-        this.trapDoor = v;
-        dropRow.hidden = !v;
-        this.updatePreview();
-      }),
+      this.makeToggleRow(
+        'Trap door',
+        [
+          { value: true, label: 'on' },
+          { value: false, label: 'off' },
+        ],
+        this.trapDoor,
+        (v) => {
+          this.trapDoor = v;
+          dropRow.hidden = !v;
+          this.updatePreview();
+        },
+      ),
     );
 
     // Drop move number
-    const dropInput = this.makeNumberInput(DROP_MOVE_MIN, DROP_MOVE_MAX, this.dropMove, 'Drop after Black move number');
+    const dropInput = this.makeNumberInput(
+      DROP_MOVE_MIN,
+      DROP_MOVE_MAX,
+      this.dropMove,
+      'Drop after Black move number',
+      dropInputId,
+    );
     dropInput.addEventListener('input', () => {
-      const v = parseInt(dropInput.value, 10);
-      if (Number.isInteger(v) && v >= DROP_MOVE_MIN && v <= DROP_MOVE_MAX) {
+      const v = parseStrictInt(dropInput.value);
+      if (v !== null && v >= DROP_MOVE_MIN && v <= DROP_MOVE_MAX) {
         this.dropMove = v;
         this.updatePreview();
       }
     });
     dropInput.addEventListener('change', () => {
-      const raw = parseInt(dropInput.value, 10);
-      this.dropMove = Number.isInteger(raw) ? Math.max(DROP_MOVE_MIN, Math.min(DROP_MOVE_MAX, raw)) : this.dropMove;
+      const raw = parseStrictInt(dropInput.value);
+      this.dropMove = raw !== null ? Math.max(DROP_MOVE_MIN, Math.min(DROP_MOVE_MAX, raw)) : this.dropMove;
       dropInput.value = String(this.dropMove);
       this.updatePreview();
     });
@@ -161,12 +200,12 @@ export class LobbyView {
     dropPre.textContent = "black's move";
     const dropNote = document.createElement('span');
     dropNote.className = 'set-note';
-    dropNote.textContent = `${DROP_MOVE_MIN} to ${DROP_MOVE_MAX}, Chess.com uses 12`;
+    dropNote.textContent = `${DROP_MOVE_MIN} to ${DROP_MOVE_MAX}, default 12`;
     dropRow.querySelector<HTMLElement>('.set-ctl')!.append(dropPre, dropInput, dropNote);
     list.appendChild(dropRow);
 
     // Clock presets + custom
-    const customRow = this.makeRow('Custom');
+    const customRow = this.makeGroupRow('Custom');
     customRow.hidden = true;
     const clockOptions: ToggleOption<number>[] = TIME_PRESETS.map((p, i) => ({ value: i, label: p.label }));
     clockOptions.push({ value: CUSTOM_PRESET, label: 'custom' });
@@ -179,22 +218,22 @@ export class LobbyView {
 
     const minInp = this.makeNumberInput(1, 180, this.customMinutes, 'Custom minutes');
     minInp.addEventListener('input', () => {
-      const v = parseInt(minInp.value, 10);
-      if (Number.isInteger(v) && v >= 1 && v <= 180) this.customMinutes = v;
+      const v = parseStrictInt(minInp.value);
+      if (v !== null && v >= 1 && v <= 180) this.customMinutes = v;
     });
     minInp.addEventListener('change', () => {
-      const raw = parseInt(minInp.value, 10);
-      this.customMinutes = Number.isInteger(raw) ? Math.max(1, Math.min(180, raw)) : this.customMinutes;
+      const raw = parseStrictInt(minInp.value);
+      this.customMinutes = raw !== null ? Math.max(1, Math.min(180, raw)) : this.customMinutes;
       minInp.value = String(this.customMinutes);
     });
     const incInp = this.makeNumberInput(0, 120, this.customIncSec, 'Custom increment in seconds');
     incInp.addEventListener('input', () => {
-      const v = parseInt(incInp.value, 10);
-      if (Number.isInteger(v) && v >= 0 && v <= 120) this.customIncSec = v;
+      const v = parseStrictInt(incInp.value);
+      if (v !== null && v >= 0 && v <= 120) this.customIncSec = v;
     });
     incInp.addEventListener('change', () => {
-      const raw = parseInt(incInp.value, 10);
-      this.customIncSec = Number.isInteger(raw) ? Math.max(0, Math.min(120, raw)) : this.customIncSec;
+      const raw = parseStrictInt(incInp.value);
+      this.customIncSec = raw !== null ? Math.max(0, Math.min(120, raw)) : this.customIncSec;
       incInp.value = String(this.customIncSec);
     });
     const minWord = document.createElement('span');
@@ -208,26 +247,32 @@ export class LobbyView {
 
     // Play as
     list.appendChild(
-      this.makeToggleRow<Color | 'random'>('Play as', [
-        { value: 'white', label: 'white' },
-        { value: 'random', label: 'random' },
-        { value: 'black', label: 'black' },
-      ], this.hostSideChoice, (v) => {
-        this.hostSideChoice = v;
-        this.updatePreview();
-      }),
+      this.makeToggleRow<Color | 'random'>(
+        'Play as',
+        [
+          { value: 'white', label: 'white' },
+          { value: 'random', label: 'random' },
+          { value: 'black', label: 'black' },
+        ],
+        this.hostSideChoice,
+        (v) => {
+          this.hostSideChoice = v;
+          this.updatePreview();
+        },
+      ),
     );
 
     // Display name
-    const nameRow = this.makeRow('Name');
+    const nameInputId = `name-input-${++rowIdCounter}`;
+    const nameRow = this.makeInputRow('Name', nameInputId);
     const nameInput = document.createElement('input');
+    nameInput.id = nameInputId;
     nameInput.type = 'text';
     nameInput.className = 'line-input';
     nameInput.name = 'display-name';
     nameInput.maxLength = 24;
     nameInput.autocomplete = 'off';
     nameInput.spellcheck = false;
-    nameInput.setAttribute('aria-label', 'Display name');
     nameInput.placeholder = 'optional, e.g. Alex…';
     nameInput.value = this.loadSavedName();
     this.playerName = nameInput.value;
@@ -263,6 +308,7 @@ export class LobbyView {
       const parsed = parseRoomHash(hashIdx >= 0 ? raw.slice(hashIdx) : raw);
       if (!parsed) {
         this.callbacks.onToast('Paste a full invite link containing #room=…');
+        joinInput.focus();
         return;
       }
       this.callbacks.onJoinRoom(parsed, this.playerName);
@@ -301,12 +347,20 @@ export class LobbyView {
     this.callbacks.onCreateRoom(invite, this.playerName);
   }
 
-  /** Credits-style row: small label left, control right, 1px rule under. */
-  private makeRow(label: string): HTMLElement {
+  /** Credits-style row for a control group. */
+  private makeGroupRow(label: string): HTMLElement {
     const id = `set-lab-${++rowIdCounter}`;
     const row = document.createElement('div');
     row.className = 'set-row';
     row.innerHTML = `<span class="lab" id="${id}">${label}</span><div class="set-ctl" role="group" aria-labelledby="${id}"></div>`;
+    return row;
+  }
+
+  /** Credits-style row wired with a clickable <label for> for a single input. */
+  private makeInputRow(label: string, inputId: string): HTMLElement {
+    const row = document.createElement('div');
+    row.className = 'set-row';
+    row.innerHTML = `<label class="lab" for="${inputId}">${label}</label><div class="set-ctl"></div>`;
     return row;
   }
 
@@ -317,7 +371,7 @@ export class LobbyView {
     initial: T,
     onChange: (value: T) => void,
   ): HTMLElement {
-    const row = this.makeRow(label);
+    const row = this.makeGroupRow(label);
     const ctl = row.querySelector<HTMLElement>('.set-ctl')!;
     const group = document.createElement('div');
     group.className = 'tgs pipes';
@@ -339,9 +393,17 @@ export class LobbyView {
     return row;
   }
 
-  private makeNumberInput(min: number, max: number, value: number, ariaLabel: string): HTMLInputElement {
+  private makeNumberInput(
+    min: number,
+    max: number,
+    value: number,
+    ariaLabel: string,
+    id?: string,
+  ): HTMLInputElement {
     const inp = document.createElement('input');
+    if (id) inp.id = id;
     inp.type = 'number';
+    inp.step = '1';
     inp.className = 'line-input num';
     inp.min = String(min);
     inp.max = String(max);

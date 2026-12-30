@@ -108,13 +108,13 @@ export class RoomController {
   private pendingDraw: PendingDrawOffer | null = null;
   private pendingTakeback: PendingTakebackOffer | null = null;
   private pendingRematch: PendingRematchOffer | null = null;
-  private offeredRematches = new Map<RematchMode, number>();
+  private offeredRematches = new Map<RematchMode, Set<number>>();
   private acceptedRematch: { gameNumber: number; seed: number } | null = null;
   private transportStatus: TransportStatus = {
     state: 'connecting',
     connectedRelays: 0,
     totalRelays: 0,
-    label: 'Connecting...',
+    label: 'Connecting…',
   };
 
   private readonly stateListeners = new Set<(view: RoomStateView) => void>();
@@ -579,8 +579,15 @@ export class RoomController {
       return;
     }
 
-    const proposedSeed = effectiveMode === 'same' ? this.chess960Id : this.rollDifferentSeed(this.chess960Id);
-    this.offeredRematches.set(effectiveMode, proposedSeed);
+    const existingSet = this.offeredRematches.get(effectiveMode);
+    const existingSeed = existingSet && existingSet.size > 0 ? [...existingSet][0] : undefined;
+    const proposedSeed =
+      effectiveMode === 'same'
+        ? this.chess960Id
+        : (existingSeed ?? this.rollDifferentSeed(this.chess960Id));
+    const bucket = existingSet ?? new Set<number>();
+    bucket.add(proposedSeed);
+    this.offeredRematches.set(effectiveMode, bucket);
     this.pendingRematch = { from: me, mode: effectiveMode, proposedSeed };
     void this.transport.send({
       type: 'rematch_offer',
@@ -918,14 +925,17 @@ export class RoomController {
       case 'rematch_response': {
         if (msg.gameNumber !== this.gameNumber || !this.game.isOver) return;
         const color = this.seatOf(senderId);
-        if (!color || !this.pendingRematch || this.pendingRematch.from === color) return;
+        if (!color) return;
         if (!msg.accept) {
+          if (!this.pendingRematch || this.pendingRematch.from === color) return;
           this.pendingRematch = null;
           this.emitState();
           return;
         }
-        const expectedSeed = this.offeredRematches.get(msg.mode);
-        const seedMatches = !this.rules.chess960 ? msg.mode === 'same' : expectedSeed === msg.seed;
+        const offeredForMode = this.offeredRematches.get(msg.mode);
+        const seedMatches = !this.rules.chess960
+          ? msg.mode === 'same' && Boolean(offeredForMode && offeredForMode.size > 0)
+          : Boolean(offeredForMode?.has(msg.seed));
         if (!seedMatches) return;
         this.pendingRematch = null;
         this.startNextGame(this.rules.chess960 ? msg.seed : STANDARD_960_ID);
@@ -1044,10 +1054,13 @@ export class RoomController {
     // Prevent an opponent from advancing to gameNumber + 1 on an unconsented rematch seed during active play
     if (snap.gameNumber > this.gameNumber && this.myColor !== null && (this.game.ply > 0 || this.stateRev > 0)) {
       if (!this.game.isOver) return;
-      const offeredAny = [...this.offeredRematches.values()];
+      const offeredAny = new Set<number>();
+      for (const s of this.offeredRematches.values()) {
+        for (const seed of s) offeredAny.add(seed);
+      }
       const consentedSeed =
         !this.rules.chess960 ||
-        offeredAny.includes(snap.chess960Id) ||
+        offeredAny.has(snap.chess960Id) ||
         (this.acceptedRematch?.gameNumber === this.gameNumber && this.acceptedRematch.seed === snap.chess960Id);
       if (!consentedSeed) return;
     }

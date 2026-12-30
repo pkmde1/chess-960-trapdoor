@@ -15,7 +15,7 @@ It builds on the following open-source libraries, assets, and test references:
    - License: The Unlicense (Public Domain)
    - Authors: fiatjaf and contributors
 
-4. **Neo-Staunton SVG piece set** (`src/assets/pieces/neo/`)
+4. **Neo-Staunton SVG piece set and favicon** (`src/assets/pieces/neo/`, `public/favicon.svg`)
    - License: GNU General Public License v3.0 or later (original project vector artwork)
    - Centered `viewBox="0 0 100 100"` two-tone flat Staunton silhouettes.
 
@@ -31,6 +31,6 @@ It builds on the following open-source libraries, assets, and test references:
    - License: Personal non-commercial use only (excluded from the GPL-3.0 grant in `LICENSE`).
    - Not licensed for commercial redistribution or reuse outside the repository author's personal use.
 
-8. **Lichess SFX sound samples** (`public/sounds/sfx/*.mp3`, from `https://github.com/lichess-org/lila/tree/master/public/sound/sfx`)
-   - License: GNU Affero General Public License v3.0 or later (AGPL-3.0-or-later)
+8. **Lichess Piano sound samples** (`public/sounds/piano/*.mp3`, from `https://github.com/lichess-org/lila/tree/master/public/sound/piano`)
+   - License: GNU Affero General Public License v3.0 or later (`LICENSE-AGPL-3.0`)
    - Author: Enigmahack (`https://github.com/Enigmahack`)

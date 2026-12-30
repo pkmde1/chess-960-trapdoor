@@ -45,6 +45,10 @@ class App {
     document.body.classList.toggle('pieces-cburnett', this.pieceSet === 'cburnett');
   }
 
+  private pieceSetLabel(): string {
+    return this.pieceSet === 'neo' ? 'Neo' : 'CBurnett (Lichess)';
+  }
+
   private togglePieceSet(): string {
     this.pieceSet = this.pieceSet === 'neo' ? 'cburnett' : 'neo';
     try {
@@ -53,7 +57,7 @@ class App {
       // Ignore
     }
     this.applyPieceSet();
-    return this.pieceSet === 'neo' ? 'Neo' : 'CBurnett (Lichess)';
+    return this.pieceSetLabel();
   }
 
   private markRoomHost(roomId: string): void {
@@ -150,6 +154,7 @@ class App {
       persistLocally: true,
     });
     const view = new RoomView(controller, {
+      initialPieceSetLabel: this.pieceSetLabel(),
       onNewRoom: () => {
         window.location.hash = '';
       },

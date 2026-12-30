@@ -223,7 +223,7 @@ export class NostrRelayTransport implements RoomTransport {
       state: 'connecting',
       connectedRelays: 0,
       totalRelays: total,
-      label: `Connecting (0/${total})...`,
+      label: `Connecting (0/${total})…`,
     };
   }
 

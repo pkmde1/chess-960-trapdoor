@@ -1,10 +1,6 @@
 import type { Color, Role, SquareName } from 'chessops/types';
 import { makeSquare, opposite } from 'chessops/util';
-import {
-  outcomeLabel,
-  outcomeResultString,
-  type MoveRecord,
-} from '../engine/game';
+import { outcomeLabel, outcomeResultString, type MoveRecord } from '../engine/game';
 import { formatTimeControl, formatTimeControlPgn } from '../net/protocol';
 import {
   RoomController,
@@ -57,8 +53,14 @@ export class RoomView {
   private readonly headerPlateEl: HTMLElement;
   private readonly headerSubEl: HTMLElement;
   private readonly bannerStack: HTMLElement;
+  private readonly dynamicBannersEl: HTMLElement;
+  private readonly gameoverBannerEl: HTMLElement;
   private readonly movesScroll: HTMLElement;
   private readonly actionsRow: HTMLElement;
+  private readonly tbBtn: HTMLButtonElement;
+  private readonly drawBtn: HTMLButtonElement;
+  private readonly resignBtn: HTMLButtonElement;
+  private readonly newRoomBtn: HTMLButtonElement;
   private readonly navFirstBtn: HTMLButtonElement;
   private readonly navPrevBtn: HTMLButtonElement;
   private readonly navNextBtn: HTMLButtonElement;
@@ -67,18 +69,38 @@ export class RoomView {
   private readonly soundPackRailBtn: HTMLButtonElement;
   private readonly pieceRailBtn: HTMLButtonElement;
 
+  // Persistent Game Over / Rematch controls so .inv slab wipes animate and focus stays intact
+  private readonly resultScoreEl: HTMLElement;
+  private readonly resultReasonEl: HTMLElement;
+  private readonly rematchWrapEl: HTMLElement;
+  private readonly rematchModeRowEl: HTMLElement;
+  private readonly rematchSameBtn: HTMLButtonElement;
+  private readonly rematchNewBtn: HTMLButtonElement;
+  private readonly rematchStatusEl: HTMLElement;
+  private readonly rematchActsEl: HTMLElement;
+  private readonly rematchPrimaryBtn: HTMLButtonElement;
+  private readonly rematchDeclineBtn: HTMLButtonElement;
+
+  // Cached move buttons keyed by ply (1..N) for zero-flicker scrubbing
+  private readonly moveButtons = new Map<number, HTMLButtonElement>();
+
   private latestView: RoomStateView | null = null;
   private viewPly: number | null = null; // null = follow live ply
   private flipped = false;
   private confirmResign = false;
   private confirmResignTimer?: ReturnType<typeof setTimeout>;
-  private gameoverSoundTimer?: ReturnType<typeof setTimeout>;
+  private confirmNewRoom = false;
+  private confirmNewRoomTimer?: ReturnType<typeof setTimeout>;
+  private readonly soundTimers = new Set<ReturnType<typeof setTimeout>>();
   private editingNameColor: Color | null = null;
   private lastPlayedPly = 0;
   private lastGameNumber = 1;
-  private lastRenderedMovesKey = '';
+  private lastHeaderKey = '';
+  private lastMovesStructureKey = '';
+  private lastActiveMovePly = -1;
   private lastBoardKey = '';
-  private lastBannersKey = '';
+  private lastDynamicBannersKey = '';
+  private lastGameoverKey = '';
   private lastActionsKey = '';
   private lastPlayerBarsKey = '';
   private unsubState?: () => void;
@@ -89,6 +111,7 @@ export class RoomView {
   constructor(
     private readonly controller: RoomController,
     private readonly callbacks: {
+      initialPieceSetLabel: string;
       onNewRoom: () => void;
       onToast: (msg: string, isDrop?: boolean) => void;
       onTogglePieceSet: () => string;
@@ -97,9 +120,17 @@ export class RoomView {
     this.element = document.createElement('div');
     this.element.className = 'room-shell';
 
-    // Left column: top bar, board + rail, bottom bar
-    const boardCol = document.createElement('div');
+    const skip = document.createElement('a');
+    skip.className = 'skip';
+    skip.href = '#main';
+    skip.textContent = 'Skip to board';
+    this.element.appendChild(skip);
+
+    // Left column (<main> landmark): top bar, board + rail, bottom bar
+    const boardCol = document.createElement('main');
     boardCol.className = 'board-column';
+    boardCol.id = 'main';
+    boardCol.tabIndex = -1;
     this.element.appendChild(boardCol);
 
     this.topBar = document.createElement('div');
@@ -110,8 +141,9 @@ export class RoomView {
     boardWithRail.className = 'board-with-rail';
     boardCol.appendChild(boardWithRail);
 
+    // Bind dimensionTarget to .room-shell so both player bars AND mobile sidebar match exact snapped board width
     this.boardView = new BoardView({
-      dimensionTarget: boardCol,
+      dimensionTarget: this.element,
       onMove: (uci) => {
         try {
           this.viewPly = null;
@@ -125,7 +157,7 @@ export class RoomView {
     });
     boardWithRail.appendChild(this.boardView.element);
 
-    // Side rail icon buttons (matching Chess.com narrow vertical rail)
+    // Side rail icon buttons
     const rail = document.createElement('div');
     rail.className = 'board-rail';
 
@@ -133,10 +165,21 @@ export class RoomView {
       this.flipped = !this.flipped;
       if (this.latestView) this.renderAll(this.latestView);
     });
-    this.muteRailBtn = this.makeRailBtn(sound.isMuted() ? ICONS.soundOff : ICONS.soundOn, 'Toggle sound', () => {
-      const muted = sound.toggleMute();
-      this.muteRailBtn.innerHTML = muted ? ICONS.soundOff : ICONS.soundOn;
-    });
+    const initMuted = sound.isMuted();
+    this.muteRailBtn = this.makeRailBtn(
+      initMuted ? ICONS.soundOff : ICONS.soundOn,
+      initMuted ? 'Unmute sound' : 'Mute sound',
+      () => {
+        const muted = sound.toggleMute();
+        this.muteRailBtn.innerHTML = muted ? ICONS.soundOff : ICONS.soundOn;
+        const label = muted ? 'Unmute sound' : 'Mute sound';
+        this.muteRailBtn.title = label;
+        this.muteRailBtn.setAttribute('aria-label', label);
+        this.muteRailBtn.setAttribute('aria-pressed', String(muted));
+      },
+    );
+    this.muteRailBtn.setAttribute('aria-pressed', String(initMuted));
+
     this.soundPackRailBtn = this.makeRailBtn(
       ICONS.soundPack,
       `Sound pack: ${sound.getPackLabel()} (click to switch)`,
@@ -149,10 +192,17 @@ export class RoomView {
         this.callbacks.onToast(`Sound: ${label}`);
       },
     );
-    this.pieceRailBtn = this.makeRailBtn(ICONS.pieces, 'Switch piece style (Neo / CBurnett)', () => {
-      const nextSet = this.callbacks.onTogglePieceSet();
-      this.callbacks.onToast(`Piece set: ${nextSet}`);
-    });
+    this.pieceRailBtn = this.makeRailBtn(
+      ICONS.pieces,
+      `Piece style: ${this.callbacks.initialPieceSetLabel} (click to switch)`,
+      () => {
+        const nextSet = this.callbacks.onTogglePieceSet();
+        const tip = `Piece style: ${nextSet} (click to switch)`;
+        this.pieceRailBtn.title = tip;
+        this.pieceRailBtn.setAttribute('aria-label', tip);
+        this.callbacks.onToast(`Piece set: ${nextSet}`);
+      },
+    );
     const copyLinkRailBtn = this.makeRailBtn(ICONS.link, 'Copy invite link', () => this.copyInviteLink());
 
     rail.append(flipBtn, this.muteRailBtn, this.soundPackRailBtn, this.pieceRailBtn, copyLinkRailBtn);
@@ -165,13 +215,14 @@ export class RoomView {
     // Right sidebar
     const sidebar = document.createElement('aside');
     sidebar.className = 'sidebar';
+    sidebar.setAttribute('aria-label', 'Game controls and moves');
     this.element.appendChild(sidebar);
 
     const header = document.createElement('div');
     header.className = 'sidebar-header';
     header.innerHTML = `
       <div class="header-top">
-        <h2 class="variant-title" translate="no"></h2>
+        <h1 class="variant-title" translate="no"></h1>
         <span class="plate"></span>
       </div>
       <div class="header-sub"></div>
@@ -183,21 +234,145 @@ export class RoomView {
 
     this.bannerStack = document.createElement('div');
     this.bannerStack.className = 'banner-stack';
+    this.dynamicBannersEl = document.createElement('div');
+    this.dynamicBannersEl.className = 'banner-dynamic';
+    this.bannerStack.appendChild(this.dynamicBannersEl);
+
+    // Persistent Game Over + Fixed-Position Rematch DOM (never torn down across offers/counters)
+    this.gameoverBannerEl = document.createElement('div');
+    this.gameoverBannerEl.className = 'banner gameover';
+    this.gameoverBannerEl.setAttribute('role', 'status');
+    this.gameoverBannerEl.setAttribute('aria-live', 'polite');
+    this.gameoverBannerEl.hidden = true;
+    this.gameoverBannerEl.innerHTML = `
+      <div class="result-head">
+        <span class="result-score"></span>
+        <span class="result-reason"></span>
+      </div>
+    `;
+    this.resultScoreEl = this.gameoverBannerEl.querySelector('.result-score')!;
+    this.resultReasonEl = this.gameoverBannerEl.querySelector('.result-reason')!;
+
+    this.rematchWrapEl = document.createElement('div');
+    this.rematchWrapEl.className = 'rematch-block';
+
+    this.rematchModeRowEl = document.createElement('div');
+    this.rematchModeRowEl.className = 'rematch-modes';
+    this.rematchModeRowEl.innerHTML = `<span class="lab">Rematch</span>`;
+    const pipes = document.createElement('div');
+    pipes.className = 'tgs pipes';
+    pipes.setAttribute('role', 'group');
+    pipes.setAttribute('aria-label', 'Rematch seed choice');
+
+    this.rematchSameBtn = document.createElement('button');
+    this.rematchSameBtn.type = 'button';
+    this.rematchSameBtn.className = 'tg inv';
+    this.rematchSameBtn.setAttribute('aria-pressed', 'false');
+    this.rematchSameBtn.addEventListener('click', () => {
+      const v = this.latestView;
+      if (!v || !v.myColor) return;
+      if (v.pendingRematch && v.pendingRematch.from !== v.myColor && v.pendingRematch.mode === 'same') {
+        this.controller.respondRematch(true);
+      } else {
+        this.controller.offerRematch('same');
+      }
+    });
+
+    this.rematchNewBtn = document.createElement('button');
+    this.rematchNewBtn.type = 'button';
+    this.rematchNewBtn.className = 'tg inv';
+    this.rematchNewBtn.textContent = 'new seed';
+    this.rematchNewBtn.setAttribute('aria-pressed', 'false');
+    this.rematchNewBtn.addEventListener('click', () => {
+      const v = this.latestView;
+      if (!v || !v.myColor) return;
+      if (v.pendingRematch && v.pendingRematch.from !== v.myColor && v.pendingRematch.mode === 'new') {
+        this.controller.respondRematch(true);
+      } else {
+        this.controller.offerRematch('new');
+      }
+    });
+
+    pipes.append(this.rematchSameBtn, this.rematchNewBtn);
+    this.rematchModeRowEl.appendChild(pipes);
+    this.rematchWrapEl.appendChild(this.rematchModeRowEl);
+
+    this.rematchStatusEl = document.createElement('p');
+    this.rematchStatusEl.className = 'rematch-status';
+    this.rematchWrapEl.appendChild(this.rematchStatusEl);
+
+    this.rematchActsEl = document.createElement('div');
+    this.rematchActsEl.className = 'rematch-acts';
+    this.rematchPrimaryBtn = document.createElement('button');
+    this.rematchPrimaryBtn.type = 'button';
+    this.rematchPrimaryBtn.className = 'ink-btn';
+    this.rematchPrimaryBtn.addEventListener('click', () => {
+      const v = this.latestView;
+      if (!v || !v.myColor) return;
+      if (v.pendingRematch && v.pendingRematch.from !== v.myColor) {
+        this.controller.respondRematch(true);
+      } else {
+        this.controller.offerRematch('same');
+      }
+    });
+    this.rematchDeclineBtn = document.createElement('button');
+    this.rematchDeclineBtn.type = 'button';
+    this.rematchDeclineBtn.className = 'act';
+    this.rematchDeclineBtn.textContent = 'decline';
+    this.rematchDeclineBtn.addEventListener('click', () => this.controller.respondRematch(false));
+    this.rematchActsEl.append(this.rematchPrimaryBtn, this.rematchDeclineBtn);
+    this.rematchWrapEl.appendChild(this.rematchActsEl);
+
+    this.gameoverBannerEl.appendChild(this.rematchWrapEl);
+    this.bannerStack.appendChild(this.gameoverBannerEl);
     sidebar.appendChild(this.bannerStack);
 
     this.movesScroll = document.createElement('div');
     this.movesScroll.className = 'moves-scroll';
     sidebar.appendChild(this.movesScroll);
 
+    // Persistent piped word actions (preserves keyboard focus across resign -> confirm resign?)
     this.actionsRow = document.createElement('div');
-    this.actionsRow.className = 'sidebar-actions';
+    this.actionsRow.className = 'sidebar-actions act-pipes';
+    this.tbBtn = document.createElement('button');
+    this.tbBtn.type = 'button';
+    this.tbBtn.className = 'act';
+    this.tbBtn.textContent = 'takeback';
+    this.tbBtn.addEventListener('click', () => this.controller.offerTakeback());
+
+    this.drawBtn = document.createElement('button');
+    this.drawBtn.type = 'button';
+    this.drawBtn.className = 'act';
+    this.drawBtn.textContent = 'offer draw';
+    this.drawBtn.addEventListener('click', () => this.controller.offerDraw());
+
+    this.resignBtn = document.createElement('button');
+    this.resignBtn.type = 'button';
+    this.resignBtn.className = 'act';
+    this.resignBtn.textContent = 'resign';
+    this.resignBtn.addEventListener('click', () => {
+      if (!this.confirmResign) {
+        this.confirmResign = true;
+        clearTimeout(this.confirmResignTimer);
+        this.confirmResignTimer = setTimeout(() => {
+          this.confirmResign = false;
+          if (this.latestView) this.renderActions(this.latestView);
+        }, 4000);
+        if (this.latestView) this.renderActions(this.latestView);
+      } else {
+        this.confirmResign = false;
+        clearTimeout(this.confirmResignTimer);
+        this.controller.resign();
+      }
+    });
+    this.actionsRow.append(this.tbBtn, this.drawBtn, this.resignBtn);
     sidebar.appendChild(this.actionsRow);
 
-    // Bottom toolbar (FEN, PGN, New Room | |< < > >|)
+    // Bottom toolbar (piped lowercase words: fen | pgn | new room  +  |< < > >|)
     const toolbar = document.createElement('div');
     toolbar.className = 'sidebar-toolbar';
     const leftGroup = document.createElement('div');
-    leftGroup.className = 'toolbar-group';
+    leftGroup.className = 'toolbar-group act-pipes';
 
     const fenBtn = document.createElement('button');
     fenBtn.type = 'button';
@@ -213,16 +388,32 @@ export class RoomView {
     pgnBtn.title = 'Copy game PGN';
     pgnBtn.addEventListener('click', () => this.copyPgn());
 
-    const newBtn = document.createElement('button');
-    newBtn.type = 'button';
-    newBtn.className = 'act';
-    newBtn.textContent = 'new room';
-    newBtn.addEventListener('click', () => this.callbacks.onNewRoom());
+    this.newRoomBtn = document.createElement('button');
+    this.newRoomBtn.type = 'button';
+    this.newRoomBtn.className = 'act';
+    this.newRoomBtn.textContent = 'new room';
+    this.newRoomBtn.addEventListener('click', () => {
+      const v = this.latestView;
+      const inProgress = Boolean(v && v.myColor && !v.game.isOver && v.game.ply > 0);
+      if (inProgress && !this.confirmNewRoom) {
+        this.confirmNewRoom = true;
+        this.updateNewRoomButton();
+        clearTimeout(this.confirmNewRoomTimer);
+        this.confirmNewRoomTimer = setTimeout(() => {
+          this.confirmNewRoom = false;
+          this.updateNewRoomButton();
+        }, 4000);
+        return;
+      }
+      this.confirmNewRoom = false;
+      clearTimeout(this.confirmNewRoomTimer);
+      this.callbacks.onNewRoom();
+    });
 
-    leftGroup.append(fenBtn, pgnBtn, newBtn);
+    leftGroup.append(fenBtn, pgnBtn, this.newRoomBtn);
 
     const navGroup = document.createElement('div');
-    navGroup.className = 'toolbar-group';
+    navGroup.className = 'toolbar-group nav-group';
     this.navFirstBtn = this.makeNavBtn(ICONS.first, 'First move (Home)', () => this.scrubTo(0));
     this.navPrevBtn = this.makeNavBtn(ICONS.prev, 'Previous move (Left)', () => this.stepScrub(-1));
     this.navNextBtn = this.makeNavBtn(ICONS.next, 'Next move (Right)', () => this.stepScrub(1));
@@ -232,11 +423,12 @@ export class RoomView {
     toolbar.append(leftGroup, navGroup);
     sidebar.appendChild(toolbar);
 
-    // CMR2-style help line: this screen's keys, lowercase, keys in bold
-    const help = document.createElement('p');
+    // CMR2-style help line: this screen's keys + source link (AGPL §13 notice)
+    const help = document.createElement('div');
     help.className = 'help';
-    help.setAttribute('aria-hidden', 'true');
-    help.innerHTML = `<b>←</b> <b>→</b> step <i></i> <b>home</b> <b>end</b> first, latest <i></i> <b>f</b> flip`;
+    help.innerHTML =
+      `<span class="help-keys"><kbd>←</kbd> <kbd>→</kbd> step <i></i> <kbd>home</kbd> <kbd>end</kbd> <i></i> <kbd>f</kbd> flip</span>` +
+      `<a class="source-link" href="https://github.com/pkmde1/chess-960-trapdoor" target="_blank" rel="noopener noreferrer">source</a>`;
     sidebar.appendChild(help);
 
     this.onKeyDownBound = (e: KeyboardEvent) => {
@@ -269,14 +461,33 @@ export class RoomView {
         this.lastPlayedPly = view.game.ply;
         this.lastBoardKey = '';
         this.confirmResign = false;
+        this.confirmNewRoom = false;
+        this.updateNewRoomButton();
       } else if (view.game.ply !== this.lastPlayedPly) {
-        this.viewPly = null; // Snap to live on new move or takeback
+        this.viewPly = null;
         this.lastPlayedPly = view.game.ply;
+      }
+      if (view.game.isOver && this.confirmNewRoom) {
+        this.confirmNewRoom = false;
+        this.updateNewRoomButton();
       }
       this.latestView = view;
       this.renderAll(view);
     });
     this.unsubClock = this.controller.onClock((tick) => this.renderClockTick(tick));
+  }
+
+  private updateNewRoomButton(): void {
+    this.newRoomBtn.textContent = this.confirmNewRoom ? 'leave game?' : 'new room';
+    this.newRoomBtn.classList.toggle('danger', this.confirmNewRoom);
+  }
+
+  private scheduleSound(kind: Parameters<typeof sound.play>[0], delayMs: number): void {
+    const id = setTimeout(() => {
+      this.soundTimers.delete(id);
+      sound.play(kind);
+    }, delayMs);
+    this.soundTimers.add(id);
   }
 
   private makeRailBtn(iconSvg: string, title: string, onClick: () => void): HTMLButtonElement {
@@ -329,7 +540,6 @@ export class RoomView {
     this.viewPly = next === this.latestView.game.ply ? null : next;
     this.renderAll(this.latestView);
 
-    // Replay piece-fall animation when scrubbing forward across the drop!
     if (delta > 0 && !prevPos.dropped && nextPos.dropped && nextPos.droppedPieces.length > 0) {
       this.boardView.triggerDropAnimation(nextPos.droppedPieces, this.orientationFor(this.latestView));
     }
@@ -337,7 +547,8 @@ export class RoomView {
 
   private handleRoomEvent(ev: RoomEventNotification): void {
     if (ev.kind === 'drop') {
-      sound.play('drop');
+      // Stagger slightly after the triggering move sound so SFX/Funk cues never clip at t=0
+      this.scheduleSound('drop', 110);
       const fellCount = ev.move?.droppedPieces.length ?? 0;
       const msg =
         fellCount > 0
@@ -351,33 +562,40 @@ export class RoomView {
     }
 
     if (ev.kind === 'move' && ev.move) {
-      if (ev.move.isCheck) sound.play('check');
+      const stateAfter = this.controller.getStateView();
+      const curPos = stateAfter.game.current;
+      // Avoid playing both check stab and checkmate gameover chord simultaneously
+      if (ev.move.isCheck && !stateAfter.game.isOver) sound.play('check');
       else if (ev.move.isPromotion) sound.play('promote');
       else if (ev.move.isCastle) sound.play('castle');
       else if (ev.move.captured) sound.play('capture');
       else sound.play('move');
 
-      // Subtle warning tick when 1 move remains before the drop
-      const curPos = this.controller.getStateView().game.current;
-      if (curPos.rules.trapDoor && !curPos.dropped && curPos.countdownPlies === 2) {
-        sound.play('drop_warning');
+      // Staggered warning pulse when 1 move remains before the drop
+      if (curPos.rules.trapDoor && !curPos.dropped && curPos.countdownPlies === 2 && !stateAfter.game.isOver) {
+        this.scheduleSound('drop_warning', 165);
       }
       return;
     }
 
     if (ev.kind === 'gameover') {
+      const stateNow = this.controller.getStateView();
       const justDropped = Boolean(
         ev.move &&
           (ev.move.droppedPieces.length > 0 ||
-            (this.latestView?.rules.trapDoor &&
+            (stateNow.rules.trapDoor &&
               ev.move.color === 'black' &&
-              ev.move.fullmove === this.latestView.rules.dropMove)),
+              ev.move.fullmove === stateNow.rules.dropMove)),
       );
       if (justDropped) {
-        clearTimeout(this.gameoverSoundTimer);
-        this.gameoverSoundTimer = setTimeout(() => sound.play('gameover'), 420);
+        this.scheduleSound('gameover', 480);
+      } else if (ev.move) {
+        this.scheduleSound('gameover', 210);
       } else {
         sound.play('gameover');
+      }
+      if (stateNow.game.outcome) {
+        this.callbacks.onToast(outcomeLabel(stateNow.game.outcome));
       }
     } else if (ev.kind === 'offer') {
       sound.play('offer');
@@ -406,7 +624,15 @@ export class RoomView {
   }
 
   private renderHeader(view: RoomStateView): void {
-    this.headerVariantEl.textContent = view.rules.chess960 ? `Chess960 #${view.chess960Id}` : 'Standard chess';
+    const key = `${view.rules.chess960}:${view.chess960Id}:${view.rules.trapDoor}:${view.rules.dropMove}:${view.gameNumber}:${view.myColor ?? 's'}:${formatTimeControl(view.timeControl)}:${view.transportStatus.state}:${view.transportStatus.label}`;
+    if (key === this.lastHeaderKey) return;
+    this.lastHeaderKey = key;
+
+    if (view.rules.chess960) {
+      this.headerVariantEl.innerHTML = `<span>Chess960</span><span class="variant-seed">#${view.chess960Id}</span>`;
+    } else {
+      this.headerVariantEl.textContent = 'Standard chess';
+    }
     this.headerPlateEl.textContent = view.rules.trapDoor ? `trap door ${view.rules.dropMove}` : '';
     this.headerPlateEl.hidden = !view.rules.trapDoor;
     this.headerPlateEl.title = view.rules.trapDoor ? `Outer ring drops after Black's move ${view.rules.dropMove}` : '';
@@ -451,6 +677,9 @@ export class RoomView {
     if (barsKey === this.lastPlayerBarsKey) return;
     this.lastPlayerBarsKey = barsKey;
 
+    // Clear external rim hover before replacing badge DOM so hover never sticks when a move arrives
+    this.boardView.setExternalRimHover(false);
+
     if (this.editingNameColor !== topColor) {
       this.fillPlayerBar(this.topBar, topColor, view, pos.remainingMoves, mat);
     }
@@ -473,7 +702,6 @@ export class RoomView {
     const oppColor = opposite(color);
     const adv = color === 'white' ? mat.balance : -mat.balance;
 
-    // Remaining moves counter for this player (Trap Door ON)
     let remHtml = '';
     if (rem) {
       const left = color === 'white' ? rem.white : rem.black;
@@ -485,9 +713,8 @@ export class RoomView {
       }
     }
 
-    const clockIconSvg = `<svg aria-hidden="true" class="clock-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2"><circle cx="12" cy="12" r="9"/><path d="M12 7v5l3 2"/></svg>`;
+    const clockIconSvg = `<svg aria-hidden="true" class="clock-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="square" stroke-linejoin="miter"><circle cx="12" cy="12" r="9"/><path d="M12 7v5l3 2"/></svg>`;
 
-    // Clock box
     let clockHtml = '';
     if (view.timeControl) {
       const ms = color === 'white' ? view.whiteMs : view.blackMs;
@@ -504,9 +731,7 @@ export class RoomView {
       clockHtml = `<div class="clock-box status-box${isTurn ? ' active' : ''}" data-clock-color="${color}">${statusLabel}</div>`;
     }
 
-    const capImgs = captured
-      .map((r) => pieceIconHtml(oppColor, r, 'captured-piece'))
-      .join('');
+    const capImgs = captured.map((r) => pieceIconHtml(oppColor, r, 'captured-piece')).join('');
 
     el.innerHTML = `
       <div class="player-meta">
@@ -548,6 +773,7 @@ export class RoomView {
 
     const inp = document.createElement('input');
     inp.type = 'text';
+    inp.name = 'display-name';
     inp.className = 'inline-name-input';
     inp.maxLength = 24;
     inp.autocomplete = 'off';
@@ -630,336 +856,296 @@ export class RoomView {
   }
 
   private renderBanners(view: RoomStateView): void {
-    const inPlaceSqs =
+    // Compute in-place promotable squares once per render
+    const inPlaceList =
       this.viewPly === null && !view.game.isOver && view.myColor === view.game.current.turn
-        ? view.game.current.inPlacePromotableSquares().join(',')
-        : '';
-    const bannersKey = JSON.stringify({
+        ? view.game.current.inPlacePromotableSquares()
+        : [];
+    const inPlaceSqs = inPlaceList.join(',');
+
+    const dynKey = JSON.stringify({
       opp: view.opponentConnected,
       vp: this.viewPly,
       ply: view.game.ply,
       g: view.gameNumber,
       c960: view.rules.chess960,
-      seed: view.chess960Id,
       me: view.myColor,
       ip: inPlaceSqs,
       pd: view.pendingDraw,
       pt: view.pendingTakeback,
-      pr: view.pendingRematch,
-      out: view.game.outcome ?? null,
+      over: view.game.isOver,
     });
-    if (bannersKey === this.lastBannersKey) return;
-    this.lastBannersKey = bannersKey;
 
-    this.bannerStack.innerHTML = '';
+    if (dynKey !== this.lastDynamicBannersKey) {
+      this.lastDynamicBannersKey = dynKey;
+      this.dynamicBannersEl.innerHTML = '';
 
-    // 1. Waiting for opponent invite link
-    if (!view.opponentConnected) {
-      const box = document.createElement('div');
-      box.className = 'banner invite';
-      const url = window.location.href;
-      box.innerHTML = `
-        <div class="lab">Invite link</div>
-        <div class="invite-row">
-          <input class="line-input invite-input" type="text" readonly aria-label="Room invite link" value="${this.escapeAttr(url)}" />
-          <button type="button" class="ink-btn copy-invite-btn">copy link</button>
-        </div>
-      `;
-      box.querySelector('.copy-invite-btn')!.addEventListener('click', () => this.copyInviteLink());
-      const inp = box.querySelector('input')!;
-      inp.addEventListener('focus', () => inp.select());
-      this.bannerStack.appendChild(box);
-    }
-
-    // 2. Scrubbing notice
-    if (this.viewPly !== null && this.viewPly < view.game.ply) {
-      const box = document.createElement('div');
-      box.className = 'banner notice';
-      box.innerHTML = `<div class="banner-inline-row">
-        <span>Viewing move ${this.viewPly} of ${view.game.ply}</span>
-        <button type="button" class="act back-live-btn">back to live</button>
-      </div>`;
-      box.querySelector('.back-live-btn')!.addEventListener('click', () => this.scrubTo(null));
-      this.bannerStack.appendChild(box);
-    }
-
-    // 3. In-place promotion availability hint (post-drop stranded pawns — Trap Door amber state)
-    if (
-      this.viewPly === null &&
-      !view.game.isOver &&
-      view.myColor === view.game.current.turn &&
-      view.game.current.inPlacePromotableSquares().length > 0
-    ) {
-      const sqs = view.game.current
-        .inPlacePromotableSquares()
-        .map((s) => makeSquare(s))
-        .join(', ');
-      const box = document.createElement('div');
-      box.className = 'banner td-hint';
-      box.textContent = `Stranded pawn on ${sqs}. Click the gold =Q badge to promote in place and move this turn.`;
-      this.bannerStack.appendChild(box);
-    }
-
-    // 4. Chess960 castling tip while early castling rights remain (plain grey Book line, no box)
-    if (
-      view.rules.chess960 &&
-      view.game.ply < 6 &&
-      view.game.current.castles.castlingRights.nonEmpty() &&
-      !view.game.isOver
-    ) {
-      const box = document.createElement('p');
-      box.className = 'banner-note';
-      box.textContent = 'Chess960 castling: drag your king onto the rook you want to castle with.';
-      this.bannerStack.appendChild(box);
-    }
-
-    // 5. Pending Draw offer (inverted ink block when incoming; plain grey Book line when outgoing)
-    if (view.pendingDraw && !view.game.isOver && view.myColor) {
-      if (view.pendingDraw.from === view.myColor) {
-        const note = document.createElement('p');
-        note.className = 'banner-note';
-        note.textContent = 'Draw offer sent. Waiting for opponent…';
-        this.bannerStack.appendChild(note);
-      } else {
+      // 1. Waiting for opponent invite link
+      if (!view.opponentConnected) {
         const box = document.createElement('div');
-        box.className = 'banner offer-in';
+        box.className = 'banner invite';
+        const url = window.location.href;
         box.innerHTML = `
-          <div class="offer-title">Draw offered</div>
-          <div class="offer-acts">
-            <button type="button" class="act accept-draw">accept draw</button>
-            <button type="button" class="act decline-draw">decline</button>
+          <label class="lab" for="room-invite-url">Invite link</label>
+          <div class="invite-row">
+            <input id="room-invite-url" name="invite-link" class="line-input invite-input" type="text" readonly value="${this.escapeAttr(url)}" />
+            <button type="button" class="ink-btn copy-invite-btn">copy link</button>
           </div>
         `;
-        box.querySelector('.accept-draw')!.addEventListener('click', () => this.controller.respondDraw(true));
-        box.querySelector('.decline-draw')!.addEventListener('click', () => this.controller.respondDraw(false));
-        this.bannerStack.appendChild(box);
+        box.querySelector('.copy-invite-btn')!.addEventListener('click', () => this.copyInviteLink());
+        const inp = box.querySelector('input')!;
+        inp.addEventListener('focus', () => inp.select());
+        this.dynamicBannersEl.appendChild(box);
       }
-    }
 
-    // 6. Pending Takeback offer
-    if (view.pendingTakeback && !view.game.isOver && view.myColor) {
-      const pliesBack = Math.max(1, view.pendingTakeback.ply - view.pendingTakeback.toPly);
-      const depthLabel = pliesBack === 1 ? '1 half-move' : `${pliesBack} half-moves`;
-      if (view.pendingTakeback.from === view.myColor) {
-        const note = document.createElement('p');
-        note.className = 'banner-note';
-        note.textContent = `Takeback requested (${depthLabel}). Waiting for opponent…`;
-        this.bannerStack.appendChild(note);
-      } else {
+      // 2. Scrubbing notice
+      if (this.viewPly !== null && this.viewPly < view.game.ply) {
         const box = document.createElement('div');
-        box.className = 'banner offer-in';
-        box.innerHTML = `
-          <div class="offer-title">Takeback requested</div>
-          <div class="offer-sub">Step back ${depthLabel}</div>
-          <div class="offer-acts">
-            <button type="button" class="act accept-tb">accept</button>
-            <button type="button" class="act decline-tb">decline</button>
-          </div>
-        `;
-        box.querySelector('.accept-tb')!.addEventListener('click', () => this.controller.respondTakeback(true));
-        box.querySelector('.decline-tb')!.addEventListener('click', () => this.controller.respondTakeback(false));
-        this.bannerStack.appendChild(box);
+        box.className = 'banner notice';
+        box.innerHTML = `<div class="banner-inline-row">
+          <span>Viewing move ${this.viewPly} of ${view.game.ply}</span>
+          <button type="button" class="act back-live-btn">back to live</button>
+        </div>`;
+        box.querySelector('.back-live-btn')!.addEventListener('click', () => this.scrubTo(null));
+        this.dynamicBannersEl.appendChild(box);
       }
-    }
 
-    // 7. Game Over + Fixed-Position Mutual Rematch Consent (same seed | new seed never swap places)
-    if (view.game.outcome) {
-      const box = document.createElement('div');
-      box.className = 'banner gameover';
-      const rawRes = outcomeResultString(view.game.outcome);
-      const displayRes = rawRes === '1/2-1/2' ? '½–½' : rawRes.replace('-', '–');
-      const labelStr = outcomeLabel(view.game.outcome);
+      // 3. In-place promotion availability hint (post-drop stranded pawns — Trap Door amber state)
+      if (inPlaceList.length > 0) {
+        const sqs = inPlaceList.map((s) => makeSquare(s)).join(', ');
+        const box = document.createElement('div');
+        box.className = 'banner td-hint';
+        box.textContent = `Stranded pawn on ${sqs}. Click the gold =Q badge to promote in place and move this turn.`;
+        this.dynamicBannersEl.appendChild(box);
+      }
 
-      box.innerHTML = `
-        <div class="result-head">
-          <span class="result-score">${displayRes}</span>
-          <span class="result-reason">${this.escapeHtml(labelStr)}</span>
-        </div>
-      `;
+      // 4. Chess960 castling tip for seated players while early castling rights remain
+      if (
+        view.myColor &&
+        view.rules.chess960 &&
+        view.game.ply < 6 &&
+        view.game.current.castles.castlingRights.nonEmpty() &&
+        !view.game.isOver
+      ) {
+        const box = document.createElement('p');
+        box.className = 'banner-note';
+        box.textContent = 'Chess960 castling: drag your king onto the rook you want to castle with.';
+        this.dynamicBannersEl.appendChild(box);
+      }
 
-      if (view.myColor) {
-        const pr = view.pendingRematch;
-        const rematchWrap = document.createElement('div');
-        rematchWrap.className = 'rematch-block';
-
-        if (view.rules.chess960) {
-          // Fixed pipe row: "same seed #N | new seed" never reorder across offers or counter-offers
-          const seedLabel = `same seed #${view.chess960Id}`;
-          const modeRow = document.createElement('div');
-          modeRow.className = 'rematch-modes';
-          modeRow.innerHTML = `<span class="lab">Rematch</span>`;
-
-          const pipes = document.createElement('div');
-          pipes.className = 'tgs pipes';
-          pipes.setAttribute('role', 'group');
-          pipes.setAttribute('aria-label', 'Rematch seed choice');
-
-          const sameBtn = document.createElement('button');
-          sameBtn.type = 'button';
-          sameBtn.className = 'tg inv';
-          sameBtn.textContent = seedLabel;
-          sameBtn.setAttribute('aria-pressed', String(pr?.mode === 'same'));
-          sameBtn.disabled = Boolean(pr && pr.from === view.myColor && pr.mode === 'same');
-          sameBtn.addEventListener('click', () => {
-            if (pr && pr.from !== view.myColor && pr.mode === 'same') {
-              this.controller.respondRematch(true);
-            } else {
-              this.controller.offerRematch('same');
-            }
-          });
-
-          const newBtn = document.createElement('button');
-          newBtn.type = 'button';
-          newBtn.className = 'tg inv';
-          newBtn.textContent = 'new seed';
-          newBtn.setAttribute('aria-pressed', String(pr?.mode === 'new'));
-          newBtn.disabled = Boolean(pr && pr.from === view.myColor && pr.mode === 'new');
-          newBtn.addEventListener('click', () => {
-            if (pr && pr.from !== view.myColor && pr.mode === 'new') {
-              this.controller.respondRematch(true);
-            } else {
-              this.controller.offerRematch('new');
-            }
-          });
-
-          pipes.append(sameBtn, newBtn);
-          modeRow.appendChild(pipes);
-          rematchWrap.appendChild(modeRow);
-
-          const statusEl = document.createElement('p');
-          statusEl.className = 'rematch-status';
-          if (pr && pr.from !== view.myColor) {
-            const proposedName = pr.mode === 'same' ? seedLabel : 'new seed';
-            statusEl.textContent = `Opponent proposed ${proposedName}. Colors swap; click the other seed above to counter.`;
-            rematchWrap.appendChild(statusEl);
-
-            const actRow = document.createElement('div');
-            actRow.className = 'rematch-acts';
-            const acc = document.createElement('button');
-            acc.type = 'button';
-            acc.className = 'ink-btn';
-            acc.textContent = `accept ${proposedName}`;
-            acc.addEventListener('click', () => this.controller.respondRematch(true));
-
-            const dec = document.createElement('button');
-            dec.type = 'button';
-            dec.className = 'act';
-            dec.textContent = 'decline';
-            dec.addEventListener('click', () => this.controller.respondRematch(false));
-            actRow.append(acc, dec);
-            rematchWrap.appendChild(actRow);
-          } else if (pr && pr.from === view.myColor) {
-            const offeredName = pr.mode === 'same' ? seedLabel : 'new seed';
-            statusEl.textContent = `Offered ${offeredName}. Waiting for opponent…`;
-            rematchWrap.appendChild(statusEl);
-          } else {
-            statusEl.textContent = 'Pick a seed above to propose a rematch. Colors swap.';
-            rematchWrap.appendChild(statusEl);
-          }
+      // 5. Pending Draw offer
+      if (view.pendingDraw && !view.game.isOver && view.myColor) {
+        if (view.pendingDraw.from === view.myColor) {
+          const note = document.createElement('p');
+          note.className = 'banner-note';
+          note.textContent = 'Draw offer sent. Waiting for opponent…';
+          this.dynamicBannersEl.appendChild(note);
         } else {
-          // Non-960: single fixed rematch flow
-          const statusEl = document.createElement('p');
-          statusEl.className = 'rematch-status';
-          if (pr && pr.from !== view.myColor) {
-            statusEl.textContent = 'Opponent proposed a rematch. Colors swap.';
-            rematchWrap.appendChild(statusEl);
-            const actRow = document.createElement('div');
-            actRow.className = 'rematch-acts';
-            const acc = document.createElement('button');
-            acc.type = 'button';
-            acc.className = 'ink-btn';
-            acc.textContent = 'accept rematch';
-            acc.addEventListener('click', () => this.controller.respondRematch(true));
-            const dec = document.createElement('button');
-            dec.type = 'button';
-            dec.className = 'act';
-            dec.textContent = 'decline';
-            dec.addEventListener('click', () => this.controller.respondRematch(false));
-            actRow.append(acc, dec);
-            rematchWrap.appendChild(actRow);
-          } else if (pr && pr.from === view.myColor) {
-            statusEl.textContent = 'Rematch offered. Waiting for opponent…';
-            rematchWrap.appendChild(statusEl);
+          const box = document.createElement('div');
+          box.className = 'banner offer-in';
+          box.innerHTML = `
+            <div class="offer-title">Draw offered</div>
+            <div class="offer-acts">
+              <button type="button" class="act accept-draw">accept draw</button>
+              <button type="button" class="act decline-draw">decline</button>
+            </div>
+          `;
+          box.querySelector('.accept-draw')!.addEventListener('click', () => this.controller.respondDraw(true));
+          box.querySelector('.decline-draw')!.addEventListener('click', () => this.controller.respondDraw(false));
+          this.dynamicBannersEl.appendChild(box);
+        }
+      }
+
+      // 6. Pending Takeback offer
+      if (view.pendingTakeback && !view.game.isOver && view.myColor) {
+        const pliesBack = Math.max(1, view.pendingTakeback.ply - view.pendingTakeback.toPly);
+        const depthLabel = pliesBack === 1 ? '1 half-move' : `${pliesBack} half-moves`;
+        if (view.pendingTakeback.from === view.myColor) {
+          const note = document.createElement('p');
+          note.className = 'banner-note';
+          note.textContent = `Takeback requested (${depthLabel}). Waiting for opponent…`;
+          this.dynamicBannersEl.appendChild(note);
+        } else {
+          const box = document.createElement('div');
+          box.className = 'banner offer-in';
+          box.innerHTML = `
+            <div class="offer-title">Takeback requested</div>
+            <div class="offer-sub">Step back ${depthLabel}</div>
+            <div class="offer-acts">
+              <button type="button" class="act accept-tb">accept</button>
+              <button type="button" class="act decline-tb">decline</button>
+            </div>
+          `;
+          box.querySelector('.accept-tb')!.addEventListener('click', () => this.controller.respondTakeback(true));
+          box.querySelector('.decline-tb')!.addEventListener('click', () => this.controller.respondTakeback(false));
+          this.dynamicBannersEl.appendChild(box);
+        }
+      }
+    }
+
+    // 7. Persistent Game Over + Fixed-Position Rematch block (patched in place so .inv wipe animates & focus stays!)
+    const goKey = JSON.stringify({
+      out: view.game.outcome ?? null,
+      g: view.gameNumber,
+      c960: view.rules.chess960,
+      seed: view.chess960Id,
+      me: view.myColor,
+      pr: view.pendingRematch,
+    });
+    if (goKey !== this.lastGameoverKey) {
+      this.lastGameoverKey = goKey;
+      if (!view.game.outcome) {
+        this.gameoverBannerEl.hidden = true;
+        this.gameoverBannerEl.classList.remove('is-win', 'is-loss', 'is-draw');
+      } else {
+        this.gameoverBannerEl.hidden = false;
+        const winner = view.game.outcome.winner;
+        const isWin = Boolean(view.myColor && winner && winner === view.myColor);
+        const isLoss = Boolean(view.myColor && winner && winner !== view.myColor);
+        const isDraw = !isWin && !isLoss;
+        this.gameoverBannerEl.classList.toggle('is-win', isWin);
+        this.gameoverBannerEl.classList.toggle('is-loss', isLoss);
+        this.gameoverBannerEl.classList.toggle('is-draw', isDraw);
+        const rawRes = outcomeResultString(view.game.outcome);
+        this.resultScoreEl.textContent = rawRes === '1/2-1/2' ? '½–½' : rawRes.replace('-', '–');
+        this.resultReasonEl.textContent = outcomeLabel(view.game.outcome);
+
+        if (!view.myColor) {
+          this.rematchWrapEl.hidden = true;
+        } else {
+          this.rematchWrapEl.hidden = false;
+          const pr = view.pendingRematch;
+          if (view.rules.chess960) {
+            const seedLabel = `same seed #${view.chess960Id}`;
+            this.rematchModeRowEl.hidden = false;
+            this.rematchSameBtn.textContent = seedLabel;
+            this.rematchSameBtn.setAttribute('aria-pressed', String(pr?.mode === 'same'));
+            this.rematchSameBtn.disabled = Boolean(pr && pr.from === view.myColor && pr.mode === 'same');
+
+            this.rematchNewBtn.setAttribute('aria-pressed', String(pr?.mode === 'new'));
+            this.rematchNewBtn.disabled = Boolean(pr && pr.from === view.myColor && pr.mode === 'new');
+
+            if (pr && pr.from !== view.myColor) {
+              const proposedName = pr.mode === 'same' ? seedLabel : 'new seed';
+              this.rematchStatusEl.textContent = `Opponent proposed ${proposedName}. Colors swap; click the other seed above to counter.`;
+              this.rematchActsEl.hidden = false;
+              this.rematchPrimaryBtn.textContent = `accept ${proposedName}`;
+              this.rematchDeclineBtn.hidden = false;
+            } else if (pr && pr.from === view.myColor) {
+              const offeredName = pr.mode === 'same' ? seedLabel : 'new seed';
+              this.rematchStatusEl.textContent = `Offered ${offeredName}. Waiting for opponent…`;
+              this.rematchActsEl.hidden = true;
+            } else {
+              this.rematchStatusEl.textContent = 'Pick a seed above to propose a rematch. Colors swap.';
+              this.rematchActsEl.hidden = true;
+            }
           } else {
-            const actRow = document.createElement('div');
-            actRow.className = 'rematch-acts';
-            const offer = document.createElement('button');
-            offer.type = 'button';
-            offer.className = 'ink-btn';
-            offer.textContent = 'offer rematch';
-            offer.addEventListener('click', () => this.controller.offerRematch('same'));
-            actRow.appendChild(offer);
-            rematchWrap.appendChild(actRow);
+            this.rematchModeRowEl.hidden = true;
+            if (pr && pr.from !== view.myColor) {
+              this.rematchStatusEl.textContent = 'Opponent proposed a rematch. Colors swap.';
+              this.rematchActsEl.hidden = false;
+              this.rematchPrimaryBtn.textContent = 'accept rematch';
+              this.rematchDeclineBtn.hidden = false;
+            } else if (pr && pr.from === view.myColor) {
+              this.rematchStatusEl.textContent = 'Rematch offered. Waiting for opponent…';
+              this.rematchActsEl.hidden = true;
+            } else {
+              this.rematchStatusEl.textContent = 'Colors swap on mutual consent.';
+              this.rematchActsEl.hidden = false;
+              this.rematchPrimaryBtn.textContent = 'offer rematch';
+              this.rematchDeclineBtn.hidden = true;
+            }
           }
         }
-
-        box.appendChild(rematchWrap);
       }
-
-      this.bannerStack.appendChild(box);
     }
   }
 
   private renderMoveList(view: RoomStateView): void {
     const active = this.activePly(view);
-    const key = `${view.gameNumber}:${view.game.ply}:${active}:${view.rules.trapDoor ? view.rules.dropMove : 0}`;
-    if (key === this.lastRenderedMovesKey) return;
-    this.lastRenderedMovesKey = key;
+    const structureKey = `${view.gameNumber}:${view.game.ply}:${view.rules.trapDoor ? view.rules.dropMove : 0}:${view.game.isOver}`;
 
-    const moves = view.game.moves;
-    this.movesScroll.innerHTML = '';
-    if (moves.length === 0) {
-      this.movesScroll.innerHTML = `<div class="moves-empty">No moves yet. White moves first.</div>`;
-      return;
-    }
+    if (structureKey !== this.lastMovesStructureKey) {
+      this.lastMovesStructureKey = structureKey;
+      this.lastActiveMovePly = -1;
+      this.moveButtons.clear();
+      this.movesScroll.innerHTML = '';
 
-    const maxSpent = Math.max(2000, ...moves.map((m) => m.spentMs));
-
-    for (let i = 0; i < moves.length; i += 2) {
-      const w = moves[i];
-      const b = moves[i + 1];
-      const row = document.createElement('div');
-      row.className = 'move-row';
-
-      const num = document.createElement('span');
-      num.className = 'move-num';
-      num.textContent = `${w.fullmove}.`;
-      row.appendChild(num);
-
-      row.appendChild(this.makeMoveButton(w, active === w.ply));
-      if (b) {
-        row.appendChild(this.makeMoveButton(b, active === b.ply));
-      } else {
-        row.appendChild(document.createElement('span'));
+      const moves = view.game.moves;
+      if (moves.length === 0) {
+        const empty = document.createElement('div');
+        empty.className = 'moves-empty';
+        empty.textContent = view.game.isOver ? 'Game ended before move 1.' : 'No moves yet. White moves first.';
+        this.movesScroll.appendChild(empty);
+        return;
       }
 
-      // Per-move time bars (matching Chess.com screenshot!)
-      const bars = document.createElement('div');
-      bars.className = 'time-bars';
-      bars.appendChild(this.makeTimeBar(w.spentMs, maxSpent, false));
-      if (b) bars.appendChild(this.makeTimeBar(b.spentMs, maxSpent, true));
-      row.appendChild(bars);
+      const maxSpent = Math.max(2000, ...moves.map((m) => m.spentMs));
 
-      this.movesScroll.appendChild(row);
+      for (let i = 0; i < moves.length; i += 2) {
+        const w = moves[i];
+        const b = moves[i + 1];
+        const row = document.createElement('div');
+        row.className = 'move-row';
 
-      if (view.rules.trapDoor && b && b.fullmove === view.rules.dropMove) {
-        const div = document.createElement('div');
-        div.className = 'drop-divider';
-        const fell = b.droppedPieces.length;
-        div.innerHTML = `<span>outer ring dropped</span><span class="drop-n">${fell} piece${fell === 1 ? '' : 's'} fell</span>`;
-        this.movesScroll.appendChild(div);
+        const num = document.createElement('span');
+        num.className = 'move-num';
+        num.textContent = `${w.fullmove}.`;
+        row.appendChild(num);
+
+        const wBtn = this.makeMoveButton(w);
+        this.moveButtons.set(w.ply, wBtn);
+        row.appendChild(wBtn);
+
+        if (b) {
+          const bBtn = this.makeMoveButton(b);
+          this.moveButtons.set(b.ply, bBtn);
+          row.appendChild(bBtn);
+        } else {
+          row.appendChild(document.createElement('span'));
+        }
+
+        const bars = document.createElement('div');
+        bars.className = 'time-bars';
+        bars.appendChild(this.makeTimeBar(w.spentMs, maxSpent, false));
+        if (b) bars.appendChild(this.makeTimeBar(b.spentMs, maxSpent, true));
+        row.appendChild(bars);
+
+        this.movesScroll.appendChild(row);
+
+        if (view.rules.trapDoor && b && b.fullmove === view.rules.dropMove) {
+          const div = document.createElement('div');
+          div.className = 'drop-divider';
+          const fell = b.droppedPieces.length;
+          div.innerHTML = `<span>outer ring dropped</span><span class="drop-n">${fell} piece${fell === 1 ? '' : 's'} fell</span>`;
+          this.movesScroll.appendChild(div);
+        }
       }
     }
 
-    if (this.viewPly === null) {
-      this.movesScroll.scrollTop = this.movesScroll.scrollHeight;
+    // Update active move button in place (zero DOM rebuild, preserves focus, scrolls into view!)
+    if (active !== this.lastActiveMovePly) {
+      const prevBtn = this.moveButtons.get(this.lastActiveMovePly);
+      if (prevBtn) {
+        prevBtn.classList.remove('active');
+        prevBtn.removeAttribute('aria-current');
+      }
+      const nextBtn = this.moveButtons.get(active);
+      if (nextBtn) {
+        nextBtn.classList.add('active');
+        nextBtn.setAttribute('aria-current', 'step');
+        nextBtn.scrollIntoView({ block: 'nearest' });
+      } else if (active === 0) {
+        this.movesScroll.scrollTop = 0;
+      }
+      this.lastActiveMovePly = active;
     }
   }
 
-  private makeMoveButton(rec: MoveRecord, isActive: boolean): HTMLButtonElement {
+  private makeMoveButton(rec: MoveRecord): HTMLButtonElement {
     const btn = document.createElement('button');
     btn.type = 'button';
-    btn.className = `move-cell${isActive ? ' active' : ''}`;
+    btn.className = 'move-cell';
     btn.textContent = rec.san;
     btn.title = `${rec.san} (${rec.uci})`;
     btn.addEventListener('click', () => this.scrubTo(rec.ply));
@@ -983,47 +1169,17 @@ export class RoomView {
     if (actionsKey === this.lastActionsKey) return;
     this.lastActionsKey = actionsKey;
 
-    this.actionsRow.innerHTML = '';
     if (!view.myColor || view.game.isOver) {
-      this.actionsRow.style.display = 'none';
+      this.actionsRow.hidden = true;
       return;
     }
-    this.actionsRow.style.display = 'flex';
+    this.actionsRow.hidden = false;
 
-    const tbBtn = document.createElement('button');
-    tbBtn.type = 'button';
-    tbBtn.className = 'act';
-    tbBtn.textContent = 'takeback';
-    tbBtn.disabled = view.game.ply === 0 || Boolean(view.pendingTakeback);
-    tbBtn.addEventListener('click', () => this.controller.offerTakeback());
-
-    const drawBtn = document.createElement('button');
-    drawBtn.type = 'button';
-    drawBtn.className = 'act';
-    drawBtn.textContent = view.pendingDraw?.from === view.myColor ? 'draw sent' : 'offer draw';
-    drawBtn.disabled = view.pendingDraw?.from === view.myColor;
-    drawBtn.addEventListener('click', () => this.controller.offerDraw());
-
-    const resignBtn = document.createElement('button');
-    resignBtn.type = 'button';
-    resignBtn.className = `act${this.confirmResign ? ' danger' : ''}`;
-    resignBtn.textContent = this.confirmResign ? 'confirm resign?' : 'resign';
-    resignBtn.addEventListener('click', () => {
-      if (!this.confirmResign) {
-        this.confirmResign = true;
-        clearTimeout(this.confirmResignTimer);
-        this.confirmResignTimer = setTimeout(() => {
-          this.confirmResign = false;
-          if (this.latestView) this.renderActions(this.latestView);
-        }, 4000);
-        this.renderActions(view);
-      } else {
-        this.confirmResign = false;
-        this.controller.resign();
-      }
-    });
-
-    this.actionsRow.append(tbBtn, drawBtn, resignBtn);
+    this.tbBtn.disabled = view.game.ply === 0 || Boolean(view.pendingTakeback);
+    this.drawBtn.textContent = view.pendingDraw?.from === view.myColor ? 'draw sent' : 'offer draw';
+    this.drawBtn.disabled = view.pendingDraw?.from === view.myColor;
+    this.resignBtn.textContent = this.confirmResign ? 'confirm resign?' : 'resign';
+    this.resignBtn.classList.toggle('danger', this.confirmResign);
   }
 
   private renderNavButtons(view: RoomStateView): void {
@@ -1073,7 +1229,9 @@ export class RoomView {
   destroy(): void {
     window.removeEventListener('keydown', this.onKeyDownBound);
     clearTimeout(this.confirmResignTimer);
-    clearTimeout(this.gameoverSoundTimer);
+    clearTimeout(this.confirmNewRoomTimer);
+    for (const id of this.soundTimers) clearTimeout(id);
+    this.soundTimers.clear();
     this.unsubState?.();
     this.unsubClock?.();
     this.unsubEvent?.();
