@@ -567,6 +567,12 @@ export class RoomView {
 
     if (ev.kind === 'gameover') {
       const stateNow = this.controller.getStateView();
+      const outcome = stateNow.game.outcome;
+      const winner = outcome?.winner;
+      const isDefeat = Boolean(
+        !winner || (stateNow.myColor && winner && winner !== stateNow.myColor),
+      );
+      const endCue = isDefeat ? 'defeat' : 'victory';
       const justDropped = Boolean(
         ev.move &&
           (ev.move.droppedPieces.length > 0 ||
@@ -575,14 +581,14 @@ export class RoomView {
               ev.move.fullmove === stateNow.rules.dropMove)),
       );
       if (justDropped) {
-        this.scheduleSound('gameover', 480);
+        this.scheduleSound(endCue, 480);
       } else if (ev.move) {
-        this.scheduleSound('gameover', 210);
+        this.scheduleSound(endCue, 210);
       } else {
-        sound.play('gameover');
+        sound.play(endCue);
       }
-      if (stateNow.game.outcome) {
-        this.callbacks.onToast(outcomeLabel(stateNow.game.outcome));
+      if (outcome) {
+        this.callbacks.onToast(outcomeLabel(outcome));
       }
     } else if (ev.kind === 'offer') {
       sound.play('offer');

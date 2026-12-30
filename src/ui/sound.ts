@@ -1,32 +1,64 @@
 /**
- * Deterministic Web Audio sound manager backed by pure PCM synthesis (soundSynth.ts).
+ * Self-hosted Web Audio sound manager for chess-960-trapdoor.
  *
- * Three cohesive zero-network sound sets, loudness-matched across every cue:
- * - "funk" (default): Victor Wooten "Funky D" 70s slap bass in D
- * - "acid": High-octane Colin McRae Rally 2.0 intro vibes (138 BPM TB-303 + TR-909 + rave stabs)
- * - "vanilla": Dry weighted wooden chess pieces on a walnut board
+ * Three curated, loudness-matched sound packs (32 kHz 16-bit mono PCM WAV for universal
+ * Chrome / Firefox / Edge / Safari / iOS playback with zero external CDNs):
+ * - "vanilla" (default): Clean wooden chess pieces (CC0 VCSL woodblock/claves/marimba/cavity)
+ *   with clear separation between calm moves and sharp two-phase captures.
+ * - "funk": 70s pocket funk inspired by Victor Wooten Trio's "Funky D" (CC0 Karoryfer bass,
+ *   VCSL acoustic funk snare/rim/hat/kick & Saxello, VSCO-2-CE Trumpet & Tenor Trombone).
+ * - "acid": Sleek 134 BPM liquid UK acid house inspired by Jonathan Colling's "Colin McRae Rally 2.0 Theme"
+ *   (MIT Open303 TeeBeeFilter coupled diode-ladder + Unlicense uzu-drumkit house percussion).
  *
  * Outputs route through masterGain -> DynamicsCompressorNode -> destination so:
  * - toggling Mute immediately silences any in-flight sound;
- * - rapid moves and overlapping cues never clip;
- * - switching packs plays a clean non-overlapping preview with zero network latency.
+ * - rapid moves never clip;
+ * - cycling packs plays a clean non-overlapping preview.
  */
 
-import {
-  ALL_SOUND_KINDS,
-  renderSoundCue,
-  SOUND_PACK_LABELS,
-  SOUND_PACK_ORDER,
-  SYNTH_SAMPLE_RATE,
-  type SoundKind,
-  type SoundPack,
-} from './soundSynth';
+export type SoundKind =
+  | 'move'
+  | 'capture'
+  | 'castle'
+  | 'check'
+  | 'promote'
+  | 'drop_warning'
+  | 'drop'
+  | 'offer'
+  | 'victory'
+  | 'defeat';
 
-export { SOUND_PACK_LABELS, SOUND_PACK_ORDER, type SoundKind, type SoundPack };
+export type SoundPack = 'vanilla' | 'funk' | 'acid';
+
+export const SOUND_PACK_ORDER: readonly SoundPack[] = ['vanilla', 'funk', 'acid'];
+
+export const SOUND_PACK_LABELS: Record<SoundPack, string> = {
+  vanilla: 'Vanilla',
+  funk: 'Funk',
+  acid: 'Acid House',
+};
+
+export const ALL_SOUND_KINDS: readonly SoundKind[] = [
+  'move',
+  'capture',
+  'castle',
+  'check',
+  'promote',
+  'drop_warning',
+  'drop',
+  'offer',
+  'victory',
+  'defeat',
+];
 
 const MUTE_STORAGE_KEY = 'c960td_muted';
-const PACK_STORAGE_KEY = 'c960td_sound_pack';
-const MASTER_VOLUME = 0.72;
+const PACK_STORAGE_KEY = 'c960td_sound_pack_v2';
+const MASTER_VOLUME = 0.78;
+const FAILED_FETCH_COOLDOWN_MS = 30_000;
+
+function cueUrl(pack: SoundPack, kind: SoundKind): string {
+  return `./sounds/${pack}/${kind}.wav`;
+}
 
 class SoundManager {
   private ctx: AudioContext | null = null;
@@ -36,7 +68,8 @@ class SoundManager {
   private previewToken = 0;
   private previewSource: AudioBufferSourceNode | null = null;
   private readonly bufferCache = new Map<string, AudioBuffer>();
-  private readonly prewarmedPacks = new Set<SoundPack>();
+  private readonly bufferLoading = new Map<string, Promise<AudioBuffer | null>>();
+  private readonly failedAt = new Map<string, number>();
 
   constructor() {
     this.muted = this.loadMute();
@@ -46,11 +79,11 @@ class SoundManager {
       const onGesture = () => {
         if (this.muted) return;
         if (this.ctx && this.ctx.state === 'running') {
-          this.schedulePrewarm(this.pack);
+          this.preloadPack(this.ctx, this.pack);
           return;
         }
         void this.ensureRunningAsync().then((ctx) => {
-          if (ctx) this.schedulePrewarm(this.pack);
+          if (ctx) this.preloadPack(ctx, this.pack);
         });
       };
       for (const ev of unlockEvents) {
@@ -69,7 +102,7 @@ class SoundManager {
       const master = this.ctx.createGain();
       master.gain.setValueAtTime(this.muted ? 0 : MASTER_VOLUME, this.ctx.currentTime);
       const comp = this.ctx.createDynamicsCompressor();
-      comp.threshold.setValueAtTime(-6, this.ctx.currentTime);
+      comp.threshold.setValueAtTime(-5, this.ctx.currentTime);
       comp.knee.setValueAtTime(10, this.ctx.currentTime);
       comp.ratio.setValueAtTime(8, this.ctx.currentTime);
       comp.attack.setValueAtTime(0.002, this.ctx.currentTime);
@@ -119,12 +152,11 @@ class SoundManager {
   private loadPack(): SoundPack {
     try {
       const saved = typeof localStorage !== 'undefined' ? localStorage.getItem(PACK_STORAGE_KEY) : null;
-      if (saved === 'funk' || saved === 'acid' || saved === 'vanilla') return saved;
-      if (saved === 'classic') return 'vanilla';
+      if (saved === 'vanilla' || saved === 'funk' || saved === 'acid') return saved;
     } catch {
       // Ignore storage errors
     }
-    return 'funk';
+    return 'vanilla';
   }
 
   isMuted(): boolean {
@@ -149,7 +181,7 @@ class SoundManager {
       // Ignore storage errors
     }
     if (!this.muted && this.ctx && this.ctx.state === 'running') {
-      this.schedulePrewarm(next);
+      this.preloadPack(this.ctx, next);
     }
   }
 
@@ -171,7 +203,7 @@ class SoundManager {
     }
     if (!value) {
       void this.ensureRunningAsync().then((ctx) => {
-        if (ctx && !this.muted) this.schedulePrewarm(this.pack);
+        if (ctx && !this.muted) this.preloadPack(ctx, this.pack);
       });
     }
     try {
@@ -188,35 +220,48 @@ class SoundManager {
     return this.muted;
   }
 
-  private getBuffer(ctx: AudioContext, pack: SoundPack, kind: SoundKind): AudioBuffer {
-    const key = `${pack}:${kind}`;
-    const existing = this.bufferCache.get(key);
-    if (existing) return existing;
-
-    const pcm = renderSoundCue(pack, kind, SYNTH_SAMPLE_RATE);
-    const buf = ctx.createBuffer(1, pcm.length, SYNTH_SAMPLE_RATE);
-    buf.getChannelData(0).set(pcm);
-    this.bufferCache.set(key, buf);
-    return buf;
+  private preloadPack(ctx: AudioContext, pack: SoundPack): void {
+    // Load high-frequency cues first so move/capture are ready immediately
+    for (const kind of ALL_SOUND_KINDS) {
+      void this.loadCue(ctx, pack, kind);
+    }
   }
 
-  /** Lazily warm the active pack's remaining cues across macrotasks so first move has zero synth lag. */
-  private schedulePrewarm(pack: SoundPack): void {
-    if (this.prewarmedPacks.has(pack) || !this.ctx) return;
-    this.prewarmedPacks.add(pack);
-    const ctx = this.ctx;
-    let idx = 0;
-    const step = () => {
-      if (idx >= ALL_SOUND_KINDS.length || this.ctx !== ctx) return;
-      const kind = ALL_SOUND_KINDS[idx++];
-      if (!this.bufferCache.has(`${pack}:${kind}`)) {
-        this.getBuffer(ctx, pack, kind);
+  private loadCue(ctx: AudioContext, pack: SoundPack, kind: SoundKind): Promise<AudioBuffer | null> {
+    const key = `${pack}:${kind}`;
+    const cached = this.bufferCache.get(key);
+    if (cached) return Promise.resolve(cached);
+
+    const lastFail = this.failedAt.get(key);
+    if (lastFail !== undefined && Date.now() - lastFail < FAILED_FETCH_COOLDOWN_MS) {
+      return Promise.resolve(null);
+    }
+
+    const pending = this.bufferLoading.get(key);
+    if (pending) return pending;
+
+    const job = (async () => {
+      try {
+        const res = await fetch(cueUrl(pack, kind));
+        if (!res.ok) {
+          this.failedAt.set(key, Date.now());
+          return null;
+        }
+        const arr = await res.arrayBuffer();
+        const decoded = await ctx.decodeAudioData(arr);
+        this.failedAt.delete(key);
+        this.bufferCache.set(key, decoded);
+        return decoded;
+      } catch {
+        this.failedAt.set(key, Date.now());
+        return null;
+      } finally {
+        this.bufferLoading.delete(key);
       }
-      if (idx < ALL_SOUND_KINDS.length) {
-        setTimeout(step, 8);
-      }
-    };
-    setTimeout(step, 0);
+    })();
+
+    this.bufferLoading.set(key, job);
+    return job;
   }
 
   private stopPreview(): void {
@@ -230,35 +275,7 @@ class SoundManager {
     }
   }
 
-  private previewCurrentPack(): void {
-    if (this.muted) return;
-    const token = ++this.previewToken;
-    const targetPack = this.pack;
-    const syncGraph = this.ensureContextSync();
-    if (syncGraph) {
-      this.playPreviewNow(syncGraph.ctx, syncGraph.out, targetPack);
-      return;
-    }
-    void this.ensureRunningAsync().then((ctx) => {
-      if (!ctx || this.muted || this.previewToken !== token || this.pack !== targetPack || !this.masterGain) {
-        return;
-      }
-      this.playPreviewNow(ctx, this.masterGain, targetPack);
-    });
-  }
-
-  private playPreviewNow(ctx: AudioContext, out: AudioNode, pack: SoundPack): void {
-    this.stopPreview();
-    const src = this.startBuffer(ctx, out, pack, 'capture');
-    this.previewSource = src;
-    src.onended = () => {
-      if (this.previewSource === src) this.previewSource = null;
-    };
-    this.schedulePrewarm(pack);
-  }
-
-  private startBuffer(ctx: AudioContext, out: AudioNode, pack: SoundPack, kind: SoundKind): AudioBufferSourceNode {
-    const buf = this.getBuffer(ctx, pack, kind);
+  private startBuffer(ctx: AudioContext, out: AudioNode, buf: AudioBuffer): AudioBufferSourceNode {
     const src = ctx.createBufferSource();
     src.buffer = buf;
     src.connect(out);
@@ -266,17 +283,56 @@ class SoundManager {
     return src;
   }
 
+  private previewCurrentPack(): void {
+    if (this.muted) return;
+    const token = ++this.previewToken;
+    const targetPack = this.pack;
+    void this.ensureRunningAsync().then(async (ctx) => {
+      if (!ctx || this.muted || this.previewToken !== token || this.pack !== targetPack || !this.masterGain) {
+        return;
+      }
+      this.preloadPack(ctx, targetPack);
+      const buf = await this.loadCue(ctx, targetPack, 'capture');
+      if (!buf || this.muted || this.previewToken !== token || this.pack !== targetPack || !this.masterGain) {
+        return;
+      }
+      this.stopPreview();
+      const src = this.startBuffer(ctx, this.masterGain, buf);
+      this.previewSource = src;
+      src.onended = () => {
+        if (this.previewSource === src) this.previewSource = null;
+      };
+    });
+  }
+
   play(kind: SoundKind): void {
     if (this.muted) return;
+    const targetPack = this.pack;
+    const key = `${targetPack}:${kind}`;
+
+    // Fast synchronous zero-latency path when context is running and buffer is cached
     const syncGraph = this.ensureContextSync();
     if (syncGraph) {
-      this.startBuffer(syncGraph.ctx, syncGraph.out, this.pack, kind);
+      const cached = this.bufferCache.get(key);
+      if (cached) {
+        this.startBuffer(syncGraph.ctx, syncGraph.out, cached);
+        return;
+      }
+      void this.loadCue(syncGraph.ctx, targetPack, kind).then((buf) => {
+        if (buf && !this.muted && this.masterGain && this.pack === targetPack) {
+          this.startBuffer(syncGraph.ctx, this.masterGain, buf);
+        }
+      });
       return;
     }
-    const targetPack = this.pack;
-    void this.ensureRunningAsync().then((ctx) => {
-      if (ctx && !this.muted && this.masterGain && this.pack === targetPack) {
-        this.startBuffer(ctx, this.masterGain, targetPack, kind);
+
+    // First-gesture async unlock path
+    void this.ensureRunningAsync().then(async (ctx) => {
+      if (!ctx || this.muted || !this.masterGain || this.pack !== targetPack) return;
+      this.preloadPack(ctx, targetPack);
+      const buf = await this.loadCue(ctx, targetPack, kind);
+      if (buf && !this.muted && this.masterGain && this.pack === targetPack) {
+        this.startBuffer(ctx, this.masterGain, buf);
       }
     });
   }
