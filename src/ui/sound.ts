@@ -5,11 +5,10 @@
  * Chrome / Firefox / Edge / Safari / iOS playback with zero external CDNs):
  * - "vanilla" (default): Clean wooden chess pieces (CC0 VCSL woodblock/claves/marimba/cavity)
  *   with clear separation between calm moves and sharp two-phase captures.
- * - "funk": Pure slap-bass and dry funk kit chess cues (FluidR3_GM Slap Bass 1/2, Karoryfer
- *   muted/staccato bass, CC0 Virtuosity Drums) spectrally matched to the author's slap-bass tone.
- * - "acid": Grungy overdriven analog acid house chess cues (4-pole nonlinear diode ladder into
- *   split-band asymmetric fuzz overdrive + Unlicense uzu-drumkit drums) spectrally matched to the
- *   author's grungy acid house tone.
+ * - "funk": Source-derived HPSS slap-bass and dry funk drum multisample cues composed in D minor
+ *   from the repository author's custom funk bass recording.
+ * - "acid": Source-derived HPSS D2 resonant 303 and club drum multisample cues composed in D
+ *   from the repository author's custom acid house recording.
  *
  * Outputs route through masterGain -> DynamicsCompressorNode -> destination so:
  * - toggling Mute immediately silences any in-flight sound;
@@ -57,7 +56,7 @@ const PACK_STORAGE_KEY = 'c960td_sound_pack_v2';
 const MASTER_VOLUME = 0.78;
 const FAILED_FETCH_COOLDOWN_MS = 30_000;
 
-const SOUND_ASSET_REV = '4';
+const SOUND_ASSET_REV = '5';
 
 function cueUrl(pack: SoundPack, kind: SoundKind): string {
   return `./sounds/${pack}/${kind}.wav?v=${SOUND_ASSET_REV}`;
