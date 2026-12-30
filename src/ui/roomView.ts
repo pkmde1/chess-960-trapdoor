@@ -69,16 +69,16 @@ export class RoomView {
   private readonly soundPackRailBtn: HTMLButtonElement;
   private readonly pieceRailBtn: HTMLButtonElement;
 
-  // Persistent Game Over / Rematch controls so .inv slab wipes animate and focus stays intact
+  // Persistent Game Over / Rematch controls so focus stays intact across offers/counters
   private readonly resultScoreEl: HTMLElement;
   private readonly resultReasonEl: HTMLElement;
   private readonly rematchWrapEl: HTMLElement;
-  private readonly rematchModeRowEl: HTMLElement;
+  private readonly rematchPromptEl: HTMLElement;
+  private readonly rematchNoteEl: HTMLElement;
+  private readonly rematchGridEl: HTMLElement;
   private readonly rematchSameBtn: HTMLButtonElement;
   private readonly rematchNewBtn: HTMLButtonElement;
-  private readonly rematchStatusEl: HTMLElement;
-  private readonly rematchActsEl: HTMLElement;
-  private readonly rematchPrimaryBtn: HTMLButtonElement;
+  private readonly rematchSubActsEl: HTMLElement;
   private readonly rematchDeclineBtn: HTMLButtonElement;
 
   // Cached move buttons keyed by ply (1..N) for zero-flicker scrubbing
@@ -256,22 +256,28 @@ export class RoomView {
     this.rematchWrapEl = document.createElement('div');
     this.rematchWrapEl.className = 'rematch-block';
 
-    this.rematchModeRowEl = document.createElement('div');
-    this.rematchModeRowEl.className = 'rematch-modes';
-    this.rematchModeRowEl.innerHTML = `<span class="lab">Rematch</span>`;
-    const pipes = document.createElement('div');
-    pipes.className = 'tgs pipes';
-    pipes.setAttribute('role', 'group');
-    pipes.setAttribute('aria-label', 'Rematch seed choice');
+    const rematchHead = document.createElement('div');
+    rematchHead.className = 'rematch-head';
+    this.rematchPromptEl = document.createElement('span');
+    this.rematchPromptEl.className = 'rematch-prompt';
+    this.rematchNoteEl = document.createElement('span');
+    this.rematchNoteEl.className = 'rematch-note';
+    this.rematchNoteEl.textContent = 'colors swap';
+    rematchHead.append(this.rematchPromptEl, this.rematchNoteEl);
+    this.rematchWrapEl.appendChild(rematchHead);
+
+    this.rematchGridEl = document.createElement('div');
+    this.rematchGridEl.className = 'rematch-grid';
+    this.rematchGridEl.setAttribute('role', 'group');
+    this.rematchGridEl.setAttribute('aria-label', 'Rematch choice');
 
     this.rematchSameBtn = document.createElement('button');
     this.rematchSameBtn.type = 'button';
-    this.rematchSameBtn.className = 'tg inv';
-    this.rematchSameBtn.setAttribute('aria-pressed', 'false');
+    this.rematchSameBtn.className = 'rematch-btn';
     this.rematchSameBtn.addEventListener('click', () => {
       const v = this.latestView;
       if (!v || !v.myColor) return;
-      if (v.pendingRematch && v.pendingRematch.from !== v.myColor && v.pendingRematch.mode === 'same') {
+      if (v.pendingRematch && v.pendingRematch.from !== v.myColor && (!v.rules.chess960 || v.pendingRematch.mode === 'same')) {
         this.controller.respondRematch(true);
       } else {
         this.controller.offerRematch('same');
@@ -280,9 +286,7 @@ export class RoomView {
 
     this.rematchNewBtn = document.createElement('button');
     this.rematchNewBtn.type = 'button';
-    this.rematchNewBtn.className = 'tg inv';
-    this.rematchNewBtn.textContent = 'new seed';
-    this.rematchNewBtn.setAttribute('aria-pressed', 'false');
+    this.rematchNewBtn.className = 'rematch-btn';
     this.rematchNewBtn.addEventListener('click', () => {
       const v = this.latestView;
       if (!v || !v.myColor) return;
@@ -293,35 +297,18 @@ export class RoomView {
       }
     });
 
-    pipes.append(this.rematchSameBtn, this.rematchNewBtn);
-    this.rematchModeRowEl.appendChild(pipes);
-    this.rematchWrapEl.appendChild(this.rematchModeRowEl);
+    this.rematchGridEl.append(this.rematchSameBtn, this.rematchNewBtn);
+    this.rematchWrapEl.appendChild(this.rematchGridEl);
 
-    this.rematchStatusEl = document.createElement('p');
-    this.rematchStatusEl.className = 'rematch-status';
-    this.rematchWrapEl.appendChild(this.rematchStatusEl);
-
-    this.rematchActsEl = document.createElement('div');
-    this.rematchActsEl.className = 'rematch-acts';
-    this.rematchPrimaryBtn = document.createElement('button');
-    this.rematchPrimaryBtn.type = 'button';
-    this.rematchPrimaryBtn.className = 'ink-btn';
-    this.rematchPrimaryBtn.addEventListener('click', () => {
-      const v = this.latestView;
-      if (!v || !v.myColor) return;
-      if (v.pendingRematch && v.pendingRematch.from !== v.myColor) {
-        this.controller.respondRematch(true);
-      } else {
-        this.controller.offerRematch('same');
-      }
-    });
+    this.rematchSubActsEl = document.createElement('div');
+    this.rematchSubActsEl.className = 'rematch-sub-acts';
     this.rematchDeclineBtn = document.createElement('button');
     this.rematchDeclineBtn.type = 'button';
     this.rematchDeclineBtn.className = 'act';
     this.rematchDeclineBtn.textContent = 'decline';
     this.rematchDeclineBtn.addEventListener('click', () => this.controller.respondRematch(false));
-    this.rematchActsEl.append(this.rematchPrimaryBtn, this.rematchDeclineBtn);
-    this.rematchWrapEl.appendChild(this.rematchActsEl);
+    this.rematchSubActsEl.appendChild(this.rematchDeclineBtn);
+    this.rematchWrapEl.appendChild(this.rematchSubActsEl);
 
     this.gameoverBannerEl.appendChild(this.rematchWrapEl);
     this.bannerStack.appendChild(this.gameoverBannerEl);
@@ -423,7 +410,7 @@ export class RoomView {
     toolbar.append(leftGroup, navGroup);
     sidebar.appendChild(toolbar);
 
-    // CMR2-style help line: this screen's keys + source link (AGPL §13 notice)
+    // CMR2-style help line: this screen's keys + source link
     const help = document.createElement('div');
     help.className = 'help';
     help.innerHTML =
@@ -1015,45 +1002,89 @@ export class RoomView {
         } else {
           this.rematchWrapEl.hidden = false;
           const pr = view.pendingRematch;
+          const incoming = Boolean(pr && pr.from !== view.myColor);
+          const outgoing = Boolean(pr && pr.from === view.myColor);
+
           if (view.rules.chess960) {
-            const seedLabel = `same seed #${view.chess960Id}`;
-            this.rematchModeRowEl.hidden = false;
-            this.rematchSameBtn.textContent = seedLabel;
-            this.rematchSameBtn.setAttribute('aria-pressed', String(pr?.mode === 'same'));
-            this.rematchSameBtn.disabled = Boolean(pr && pr.from === view.myColor && pr.mode === 'same');
+            const seedId = `#${view.chess960Id}`;
+            this.rematchGridEl.classList.remove('single');
+            this.rematchNewBtn.hidden = false;
+            this.rematchNoteEl.textContent = 'colors swap';
 
-            this.rematchNewBtn.setAttribute('aria-pressed', String(pr?.mode === 'new'));
-            this.rematchNewBtn.disabled = Boolean(pr && pr.from === view.myColor && pr.mode === 'new');
+            if (incoming && pr?.mode === 'same') {
+              this.rematchPromptEl.textContent = `Opponent wants ${seedId}`;
+              this.rematchSameBtn.textContent = `Accept ${seedId}`;
+              this.rematchSameBtn.className = 'rematch-btn is-accept';
+              this.rematchSameBtn.disabled = false;
 
-            if (pr && pr.from !== view.myColor) {
-              const proposedName = pr.mode === 'same' ? seedLabel : 'new seed';
-              this.rematchStatusEl.textContent = `Opponent proposed ${proposedName}. Colors swap; click the other seed above to counter.`;
-              this.rematchActsEl.hidden = false;
-              this.rematchPrimaryBtn.textContent = `accept ${proposedName}`;
-              this.rematchDeclineBtn.hidden = false;
-            } else if (pr && pr.from === view.myColor) {
-              const offeredName = pr.mode === 'same' ? seedLabel : 'new seed';
-              this.rematchStatusEl.textContent = `Offered ${offeredName}. Waiting for opponent…`;
-              this.rematchActsEl.hidden = true;
+              this.rematchNewBtn.textContent = 'Counter: new seed';
+              this.rematchNewBtn.className = 'rematch-btn';
+              this.rematchNewBtn.disabled = false;
+              this.rematchSubActsEl.hidden = false;
+            } else if (incoming && pr?.mode === 'new') {
+              this.rematchPromptEl.textContent = 'Opponent wants new seed';
+              this.rematchSameBtn.textContent = `Counter: ${seedId}`;
+              this.rematchSameBtn.className = 'rematch-btn';
+              this.rematchSameBtn.disabled = false;
+
+              this.rematchNewBtn.textContent = 'Accept new seed';
+              this.rematchNewBtn.className = 'rematch-btn is-accept';
+              this.rematchNewBtn.disabled = false;
+              this.rematchSubActsEl.hidden = false;
+            } else if (outgoing && pr?.mode === 'same') {
+              this.rematchPromptEl.textContent = 'Waiting for opponent…';
+              this.rematchSameBtn.textContent = `Same ${seedId} · sent`;
+              this.rematchSameBtn.className = 'rematch-btn is-sent';
+              this.rematchSameBtn.disabled = true;
+
+              this.rematchNewBtn.textContent = 'New seed';
+              this.rematchNewBtn.className = 'rematch-btn';
+              this.rematchNewBtn.disabled = false;
+              this.rematchSubActsEl.hidden = true;
+            } else if (outgoing && pr?.mode === 'new') {
+              this.rematchPromptEl.textContent = 'Waiting for opponent…';
+              this.rematchSameBtn.textContent = `Same seed ${seedId}`;
+              this.rematchSameBtn.className = 'rematch-btn';
+              this.rematchSameBtn.disabled = false;
+
+              this.rematchNewBtn.textContent = 'New seed · sent';
+              this.rematchNewBtn.className = 'rematch-btn is-sent';
+              this.rematchNewBtn.disabled = true;
+              this.rematchSubActsEl.hidden = true;
             } else {
-              this.rematchStatusEl.textContent = 'Pick a seed above to propose a rematch. Colors swap.';
-              this.rematchActsEl.hidden = true;
+              this.rematchPromptEl.textContent = 'Rematch';
+              this.rematchSameBtn.textContent = `Same seed ${seedId}`;
+              this.rematchSameBtn.className = 'rematch-btn';
+              this.rematchSameBtn.disabled = false;
+
+              this.rematchNewBtn.textContent = 'New seed';
+              this.rematchNewBtn.className = 'rematch-btn';
+              this.rematchNewBtn.disabled = false;
+              this.rematchSubActsEl.hidden = true;
             }
           } else {
-            this.rematchModeRowEl.hidden = true;
-            if (pr && pr.from !== view.myColor) {
-              this.rematchStatusEl.textContent = 'Opponent proposed a rematch. Colors swap.';
-              this.rematchActsEl.hidden = false;
-              this.rematchPrimaryBtn.textContent = 'accept rematch';
-              this.rematchDeclineBtn.hidden = false;
-            } else if (pr && pr.from === view.myColor) {
-              this.rematchStatusEl.textContent = 'Rematch offered. Waiting for opponent…';
-              this.rematchActsEl.hidden = true;
+            this.rematchGridEl.classList.add('single');
+            this.rematchNewBtn.hidden = true;
+            this.rematchNoteEl.textContent = 'colors swap';
+
+            if (incoming) {
+              this.rematchPromptEl.textContent = 'Opponent wants a rematch';
+              this.rematchSameBtn.textContent = 'Accept rematch';
+              this.rematchSameBtn.className = 'rematch-btn is-accept';
+              this.rematchSameBtn.disabled = false;
+              this.rematchSubActsEl.hidden = false;
+            } else if (outgoing) {
+              this.rematchPromptEl.textContent = 'Waiting for opponent…';
+              this.rematchSameBtn.textContent = 'Rematch · sent';
+              this.rematchSameBtn.className = 'rematch-btn is-sent';
+              this.rematchSameBtn.disabled = true;
+              this.rematchSubActsEl.hidden = true;
             } else {
-              this.rematchStatusEl.textContent = 'Colors swap on mutual consent.';
-              this.rematchActsEl.hidden = false;
-              this.rematchPrimaryBtn.textContent = 'offer rematch';
-              this.rematchDeclineBtn.hidden = true;
+              this.rematchPromptEl.textContent = 'Rematch';
+              this.rematchSameBtn.textContent = 'Rematch';
+              this.rematchSameBtn.className = 'rematch-btn is-accept';
+              this.rematchSameBtn.disabled = false;
+              this.rematchSubActsEl.hidden = true;
             }
           }
         }
