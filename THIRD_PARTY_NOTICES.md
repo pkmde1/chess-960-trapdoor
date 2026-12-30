@@ -31,6 +31,9 @@ It builds on the following open-source libraries, assets, and test references:
    - License: Personal non-commercial use only (excluded from the GPL-3.0 grant in `LICENSE`).
    - Not licensed for commercial redistribution or reuse outside the repository author's personal use.
 
-8. **Sound packs** (`public/sounds/{vanilla,funk,acid}/*.wav`)
-   - **Vanilla (`public/sounds/vanilla/*.wav`)**: Built from Versilian Community Sample Library (`sgossner/VCSL`, CC0 1.0 Universal Public Domain) woodblock, claves, muted bongo/bass drum, and marimba samples.
-   - **Funk (`public/sounds/funk/*.wav`) and Acid House (`public/sounds/acid/*.wav`)**: Short sound-effect clips sliced and loudness-matched from the repository author's custom recordings. Personal non-commercial use only (excluded from the GPL-3.0 grant in `LICENSE`).
+8. **Sound pack source samples** (`public/sounds/{vanilla,funk,acid}/*.wav`)
+   - **Versilian Community Sample Library (`sgossner/VCSL`)**: CC0 1.0 Universal (Public Domain). Source for Vanilla woodblock, claves, muted bongo/bass drum, and marimba samples.
+   - **FluidR3_GM SoundFont (`gleitz/midi-js-soundfonts`, Frank Wen)**: MIT / CC BY 3.0. Source for Funk Slap Bass 1 and 2 samples.
+   - **Virtuosity Drums (`sfzinstruments/virtuosity_drums`, Versilian Studios and Karoryfer Samples)**: CC0 1.0 Universal (Public Domain). Source for Funk close-miked dry kick, snare, rimshot, stickshot, and hi-hat samples.
+   - **Black and Blue Basses (`sfzinstruments/karoryfer.black-and-blue-basses`, Karoryfer Samples)**: CC0 1.0 Universal (Public Domain). Source for Funk muted percussive and staccato bass samples.
+   - **uzu-drumkit (`tidalcycles/uzu-drumkit`, `mot4i` and `Switch Angel`)**: The Unlicense (Public Domain). Source for Acid House kicks, snare, clap, rim, closed/open hi-hats, and crash samples.
