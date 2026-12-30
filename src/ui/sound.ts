@@ -5,10 +5,12 @@
  * Chrome / Firefox / Edge / Safari / iOS playback with zero external CDNs):
  * - "vanilla" (default): Clean wooden chess pieces (CC0 VCSL woodblock/claves/marimba/cavity)
  *   with clear separation between calm moves and sharp two-phase captures.
- * - "funk": 70s pocket funk inspired by Victor Wooten Trio's "Funky D" (CC0 Karoryfer bass,
- *   VCSL acoustic funk snare/rim/hat/kick & Saxello, VSCO-2-CE Trumpet & Tenor Trombone).
- * - "acid": Sleek 134 BPM liquid UK acid house inspired by Jonathan Colling's "Colin McRae Rally 2.0 Theme"
- *   (MIT Open303 TeeBeeFilter coupled diode-ladder + Unlicense uzu-drumkit house percussion).
+ * - "funk": 70s pocket funk matched to Victor Wooten Trio's "Funky D" (FluidR3_GM MIT/CC-BY-3.0
+ *   real Slap Bass 1/2, Tenor Sax, Brass Section, Clavinet + CC0 Virtuosity Drums bone-dry close-mic
+ *   jazz/funk kit + CC0 Karoryfer muted ghost-slaps).
+ * - "acid": 134 BPM UK acid techno matched to Jonathan Colling's "Colin McRae Rally 2.0 Theme"
+ *   (D7 chugging analog synth via MIT Open303 TeeBeeFilter + post-filter overdrive & mid-scoop +
+ *   Unlicense uzu-drumkit house kicks, open/closed hats, shaker, rim, and sliced Amen breakbeat).
  *
  * Outputs route through masterGain -> DynamicsCompressorNode -> destination so:
  * - toggling Mute immediately silences any in-flight sound;
@@ -56,8 +58,10 @@ const PACK_STORAGE_KEY = 'c960td_sound_pack_v2';
 const MASTER_VOLUME = 0.78;
 const FAILED_FETCH_COOLDOWN_MS = 30_000;
 
+const SOUND_ASSET_REV = '2';
+
 function cueUrl(pack: SoundPack, kind: SoundKind): string {
-  return `./sounds/${pack}/${kind}.wav`;
+  return `./sounds/${pack}/${kind}.wav?v=${SOUND_ASSET_REV}`;
 }
 
 class SoundManager {

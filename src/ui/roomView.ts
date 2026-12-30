@@ -1171,7 +1171,19 @@ export class RoomView {
       if (nextBtn) {
         nextBtn.classList.add('active');
         nextBtn.setAttribute('aria-current', 'step');
-        nextBtn.scrollIntoView({ block: 'nearest' });
+        // Scroll ONLY inside .moves-scroll so narrow/stacked layouts never jump away from the board
+        const box = this.movesScroll;
+        const boxRect = box.getBoundingClientRect();
+        const btnRect = nextBtn.getBoundingClientRect();
+        if (boxRect.height > 0) {
+          const relTop = btnRect.top - boxRect.top;
+          const relBottom = btnRect.bottom - boxRect.top;
+          if (relTop < 0) {
+            box.scrollTop += relTop;
+          } else if (relBottom > box.clientHeight) {
+            box.scrollTop += relBottom - box.clientHeight;
+          }
+        }
       } else if (active === 0) {
         this.movesScroll.scrollTop = 0;
       }
