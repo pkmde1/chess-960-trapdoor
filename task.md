@@ -83,7 +83,6 @@ Build and deploy a zero-account, static GitHub Pages 2-player remote browser che
 
 ## Open items
 - Optional 60-second check by user: verify in a logged-in `chess.com/variants/custom` session whether Chess.com already allows toggling `Shrinking Board` + `Chess960` together.
-- Optional sound pack upgrade (user asked about spicier/funkier sounds).
 - Open `Downloads/Projects/chess-960-trapdoor` as a Project in Antigravity (**Projects > +**) for future sessions so `AGENTS.md` loads directly.
 
 ## Log

@@ -30,3 +30,7 @@ It builds on the following open-source libraries, assets, and test references:
 7. **Display and UI webfonts** (`src/assets/fonts/`: `Fixture`, `Alternate Gothic ATF Book`, `Alternate Gothic Cond ATF Demi`)
    - License: Personal non-commercial use only (excluded from the GPL-3.0 grant in `LICENSE`).
    - Not licensed for commercial redistribution or reuse outside the repository author's personal use.
+
+8. **Lichess SFX sound samples** (`public/sounds/sfx/*.mp3`, from `https://github.com/lichess-org/lila/tree/master/public/sound/sfx`)
+   - License: GNU Affero General Public License v3.0 or later (AGPL-3.0-or-later)
+   - Author: Enigmahack (`https://github.com/Enigmahack`)

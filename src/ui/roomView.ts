@@ -20,6 +20,7 @@ const ICONS = {
   flip: `<svg aria-hidden="true" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="square" stroke-linejoin="miter"><path d="M7 16V4m0 0L3 8m4-4 4 4M17 8v12m0 0 4-4m-4 4-4-4"/></svg>`,
   soundOn: `<svg aria-hidden="true" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="square" stroke-linejoin="miter"><path d="M11 5 6 9H2v6h4l5 4V5z"/><path d="M15.5 8.5a5 5 0 0 1 0 7"/><path d="M19 5a9 9 0 0 1 0 14"/></svg>`,
   soundOff: `<svg aria-hidden="true" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="square" stroke-linejoin="miter"><path d="M11 5 6 9H2v6h4l5 4V5z"/><path d="m22 9-6 6M16 9l6 6"/></svg>`,
+  soundPack: `<svg aria-hidden="true" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.4" stroke-linecap="square" stroke-linejoin="miter"><path d="M4 15v-6M9 19V5M14 16V8M19 18V6"/></svg>`,
   pieces: `<svg aria-hidden="true" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="square" stroke-linejoin="miter"><path d="M6 20h12M7 17h10l-1-6 3-3-3-4-4 2-3-1 1 3-3 3 2 1-2 5z"/></svg>`,
   link: `<svg aria-hidden="true" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="square" stroke-linejoin="miter"><path d="M10 13a5 5 0 0 0 7.54.54l3-3a5 5 0 0 0-7.07-7.07l-1.72 1.71"/><path d="M14 11a5 5 0 0 0-7.54-.54l-3 3a5 5 0 0 0 7.07 7.07l1.71-1.71"/></svg>`,
   edit: `<svg aria-hidden="true" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="square" stroke-linejoin="miter"><path d="M12 20h9"/><path d="M16.5 3.5a2.1 2.1 0 0 1 3 3L7 19l-4 1 1-4L16.5 3.5z"/></svg>`,
@@ -63,6 +64,7 @@ export class RoomView {
   private readonly navNextBtn: HTMLButtonElement;
   private readonly navLastBtn: HTMLButtonElement;
   private readonly muteRailBtn: HTMLButtonElement;
+  private readonly soundPackRailBtn: HTMLButtonElement;
   private readonly pieceRailBtn: HTMLButtonElement;
 
   private latestView: RoomStateView | null = null;
@@ -135,13 +137,25 @@ export class RoomView {
       const muted = sound.toggleMute();
       this.muteRailBtn.innerHTML = muted ? ICONS.soundOff : ICONS.soundOn;
     });
+    this.soundPackRailBtn = this.makeRailBtn(
+      ICONS.soundPack,
+      `Sound pack: ${sound.getPackLabel()} (click to switch)`,
+      () => {
+        sound.cyclePack();
+        const label = sound.getPackLabel();
+        const tip = `Sound pack: ${label} (click to switch)`;
+        this.soundPackRailBtn.title = tip;
+        this.soundPackRailBtn.setAttribute('aria-label', tip);
+        this.callbacks.onToast(`Sound: ${label}`);
+      },
+    );
     this.pieceRailBtn = this.makeRailBtn(ICONS.pieces, 'Switch piece style (Neo / CBurnett)', () => {
       const nextSet = this.callbacks.onTogglePieceSet();
       this.callbacks.onToast(`Piece set: ${nextSet}`);
     });
     const copyLinkRailBtn = this.makeRailBtn(ICONS.link, 'Copy invite link', () => this.copyInviteLink());
 
-    rail.append(flipBtn, this.muteRailBtn, this.pieceRailBtn, copyLinkRailBtn);
+    rail.append(flipBtn, this.muteRailBtn, this.soundPackRailBtn, this.pieceRailBtn, copyLinkRailBtn);
     boardWithRail.appendChild(rail);
 
     this.bottomBar = document.createElement('div');
